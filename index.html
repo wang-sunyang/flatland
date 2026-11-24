@@ -232,18 +232,37 @@ const DimensionManager = {
   modes: {},
   _currentId: "2d",
   register(id, mode) { mode.id = id; this.modes[id] = mode; },
-  switchTo(id) {
+  switchTo(id, silent) {
     if (!this.modes[id]) return;
-    if (this._currentId && this.modes[this._currentId] !== this.modes[id]) {
-      this.modes[this._currentId].exit();
+    const prev = this._currentId;
+    const changed = prev !== id;
+    if (changed && this.modes[prev]) {
+      this.modes[prev].exit();
     }
     this._currentId = id;
     this.modes[id].enter();
-    AXIS.Director.play([
-      { time: 0.0, effect: "flash", params: { intensity: 0.12 }, duration: 0.25 },
-      { time: 0.0, effect: "chime", params: { freq: 660, vol: 0.10 }, duration: 1.6 },
-    ]);
+    if (changed && !silent) this._playRevelation(id);
     AXIS.Debug.refreshModeButtons();
+  },
+  // 升维即神启：每切一次维度，就是一次"看见不可见之物"的顿悟
+  _playRevelation(id) {
+    const R = {
+      "2d":      { chime: 261.63, vol: 0.18, rumble: 0,    flash: 0.10, text: "这是平面，世界的起点" },
+      "iso2.5d": { chime: 392.00, vol: 0.22, rumble: 0.30, flash: 0.28, text: "你第一次看见了深度" },
+      "3d":      { chime: 523.25, vol: 0.26, rumble: 0.45, flash: 0.42, text: "你看见了崇高" },
+      "slice4d": { chime: 659.26, vol: 0.24, rumble: 0.35, flash: 0.36, text: "你看见了所有可能" },
+      "echo":    { chime: 440.00, vol: 0.22, rumble: 0.40, flash: 0.30, text: "你看见了时间" },
+    }[id] || { chime: 440, vol: 0.2, rumble: 0.3, flash: 0.25, text: "" };
+    const w = Render.w, h = Render.h;
+    const tl = [
+      { time: 0.0,  effect: "flash",      params: { intensity: R.flash }, duration: 0.35 },
+      { time: 0.0,  effect: "impactWave", params: { x: w / 2, y: h / 2, maxRadius: 320 }, duration: 1.0 },
+      { time: 0.0,  effect: "particles",  params: { x: w / 2, y: h / 2, count: 26, color: "207,214,255" }, duration: 1.6 },
+      { time: 0.05, effect: "chime",      params: { freq: R.chime, vol: R.vol }, duration: 3.2 },
+    ];
+    if (R.rumble > 0) tl.push({ time: 0.0, effect: "rumble", params: { freq: 36, vol: R.rumble }, duration: 1.4 });
+    if (R.text) tl.push({ time: 0.3, effect: "subtitle", params: { text: R.text, x: w / 2, y: h * 0.3, font: "20px 'Kaiti SC', 'STKaiti', 'Songti SC', 'STSong', 'SimSun', serif" }, duration: 2.6 });
+    AXIS.Director.play(tl);
   },
   current() { return this.modes[this._currentId]; },
   currentId() { return this._currentId; },
@@ -1589,7 +1608,7 @@ DimensionManager.register("echo", ModeEcho);
 
 Render.init(); Input.init(); Presence.init(); Debug.init(); World.resetAll();
 const initialMode = ((location.hash || "").match(/mode=(\w+)/) || [])[1];
-DimensionManager.switchTo(initialMode && DimensionManager.modes[initialMode] ? initialMode : "2d");
+DimensionManager.switchTo(initialMode && DimensionManager.modes[initialMode] ? initialMode : "2d", true);
 const skipIntro = /skip/.test(location.hash || "");
 if (!skipIntro) Intro.start(); else Intro.active = false;
 Loop.start();
