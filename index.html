@@ -17,7 +17,8 @@
   #stage { display: block; width: 100%; height: 100%; background: var(--bg); cursor: crosshair; }
   #debug {
     position: fixed; top: 12px; left: 12px; z-index: 10;
-    min-width: 230px; padding: 10px 12px;
+    min-width: 230px; max-height: 72vh; overflow-y: auto;
+    padding: 10px 12px;
     background: rgba(10, 10, 16, 0.72); backdrop-filter: blur(6px);
     border: 1px solid rgba(207, 214, 255, 0.18); border-radius: 8px;
     font-size: 12px; line-height: 1.7; user-select: none;
@@ -46,10 +47,9 @@
 <script>
 "use strict";
 /* =========================================================================
- * 《降维》第三阶段 —— 第二章《裂隙》：2.5D 等距模式
- * 架构：玩家统一逻辑坐标 (x, y, z)，y 为离地高度。
- *       2D 模式用横版投影渲染第一章数据；2.5D 模式用等距投影渲染第二章数据。
- *       切换维度时保留玩家逻辑坐标。
+ * 《降维》第四阶段 —— 演出导演系统完整版
+ * 导演系统升级：时间轴调度（并行/串行）+ 关键帧插值 + 事件回调；
+ * 演出库补齐：粒子、镜头推拉、转场、低频轰鸣、冲击波、钟声（程序化音频）。
  * ========================================================================= */
 
 window.AXIS = {};
@@ -75,8 +75,11 @@ const Input = {
       this._handleKey(e.key.toLowerCase());
     });
     window.addEventListener("keyup", (e) => { this.keys[e.key.toLowerCase()] = false; });
+    // 音频需用户手势后解锁（浏览器自动播放策略）
+    window.addEventListener("pointerdown", () => { if (AXIS.Audio) AXIS.Audio.ensure(); });
   },
   _handleKey(k) {
+    if (AXIS.Audio) AXIS.Audio.ensure();
     if (k === "l") AXIS.Time.toggleSlowMotion();
     if (k === "1") AXIS.DimensionManager.switchTo("2d");
     if (k === "2") AXIS.DimensionManager.switchTo("iso2.5d");
@@ -183,7 +186,11 @@ const DimensionManager = {
     }
     this._currentId = id;
     this.modes[id].enter();
-    AXIS.Director.play([{ time: 0, effect: "flash", params: { intensity: 0.15 }, duration: 0.25 }]);
+    // 升维即神启：切维度是一道轻光 + 一声钟鸣
+    AXIS.Director.play([
+      { time: 0.0, effect: "flash", params: { intensity: 0.12 }, duration: 0.25 },
+      { time: 0.0, effect: "chime", params: { freq: 660, vol: 0.10 }, duration: 1.6 },
+    ]);
     AXIS.Debug.refreshModeButtons();
   },
   current() { return this.modes[this._currentId]; },
@@ -248,7 +255,10 @@ const Mode2D = {
       const dx = p.x - m.x, dy = p.y - m.y;
       if (Math.hypot(dx, dy) < 45) {
         m.read = true; c1.readCount++;
-        AXIS.Director.play([{ time: 0, effect: "subtitle", params: { text: `界碑 ${m.id}/${c1.totalMarkers} · 世界的边界又短了一尺` }, duration: 2.2 }]);
+        AXIS.Director.play([
+          { time: 0.0, effect: "subtitle", params: { text: `界碑 ${m.id}/${c1.totalMarkers} · 世界的边界又短了一尺` }, duration: 2.2 },
+          { time: 0.0, effect: "chime", params: { freq: 392 + m.id * 24, vol: 0.08 }, duration: 1.2 },
+        ]);
       }
     }
     // 留白显形
@@ -258,13 +268,19 @@ const Mode2D = {
       b.reveal += (target - b.reveal) * Math.min(1, dt * 2.5);
       b.reveal = U.clamp(b.reveal, 0, 1);
     }
-    // 裂缝
+    // 裂缝（第一次折叠）——完整神启编排
     if (!c1.cracked && c1.readCount >= c1.totalMarkers) {
       c1.cracked = true;
+      const sx = p.x - this.camera.x;
+      const sy = (Render.h - 120) - p.y;
       AXIS.Director.play([
-        { time: 0.0, effect: "flash", params: { intensity: 0.85 }, duration: 0.3 },
-        { time: 0.1, effect: "cameraShake", params: { amplitude: 14 }, duration: 0.7 },
-        { time: 0.4, effect: "subtitle", params: { text: "世界第一次感到了痛" }, duration: 3.0 },
+        { time: 0.0, effect: "rumble",     params: { freq: 30, vol: 0.5 }, duration: 1.6 },
+        { time: 0.0, effect: "impactWave", params: { x: sx, y: sy, maxRadius: 300 }, duration: 0.9 },
+        { time: 0.15, effect: "flash",     params: { intensity: 0.6 }, duration: 0.3 },
+        { time: 0.25, effect: "cameraShake", params: { amplitude: 12 }, duration: 0.7 },
+        { time: 0.4, effect: "cameraZoom", params: { keyframes: [{ t: 0, v: 1 }, { t: 0.5, v: 1.1 }, { t: 1, v: 1 }] }, duration: 1.2 },
+        { time: 0.9, effect: "subtitle",   params: { text: "世界第一次感到了痛" }, duration: 3.2 },
+        { time: 1.4, effect: "chime",      params: { freq: 392, vol: 0.22 }, duration: 2.8 },
       ]);
     }
   },
@@ -317,20 +333,28 @@ const ModeIso25D = {
 
     // 折叠判定：光墙扫到玩家，且未被遮挡
     if (Math.abs(fold.z - p.z) < fold.band && !shielded && !c2.completed) {
+      const s = this.worldToScreen(p.x, 0, p.z);
       AXIS.Director.play([
-        { time: 0.0, effect: "flash", params: { intensity: 0.7 }, duration: 0.25 },
-        { time: 0.1, effect: "cameraShake", params: { amplitude: 10 }, duration: 0.5 },
-        { time: 0.2, effect: "subtitle", params: { text: "被光扫到了 —— 你开始折叠" }, duration: 1.8 },
+        { time: 0.0, effect: "rumble",     params: { freq: 40, vol: 0.45 }, duration: 1.0 },
+        { time: 0.0, effect: "impactWave", params: { x: s.sx, y: s.sy, maxRadius: 220 }, duration: 0.7 },
+        { time: 0.1, effect: "flash",      params: { intensity: 0.6 }, duration: 0.25 },
+        { time: 0.15, effect: "cameraShake", params: { amplitude: 10 }, duration: 0.5 },
+        { time: 0.3, effect: "subtitle",   params: { text: "被光扫到了 —— 你开始折叠" }, duration: 2.0 },
       ]);
       Object.assign(p, { x: c2.start.x, z: c2.start.z, y: 0, vx: 0, vy: 0, vz: 0 });
     }
 
-    // 到达裂隙目标
+    // 到达裂隙目标（升维神启）
     if (!c2.completed && Math.abs(p.x - c2.goal.x) < 30 && Math.abs(p.z - c2.goal.z) < 30) {
       c2.completed = true;
+      const s = this.worldToScreen(c2.goal.x, 0, c2.goal.z);
       AXIS.Director.play([
-        { time: 0.0, effect: "flash", params: { intensity: 0.4 }, duration: 0.4 },
-        { time: 0.2, effect: "subtitle", params: { text: "深度，是痛的开始。你很快就会想回来。" }, duration: 4.0 },
+        { time: 0.0, effect: "chime",      params: { freq: 523.25, vol: 0.28 }, duration: 3.0 },
+        { time: 0.1, effect: "flash",      params: { intensity: 0.4 }, duration: 0.5 },
+        { time: 0.2, effect: "cameraZoom", params: { keyframes: [{ t: 0, v: 1 }, { t: 0.4, v: 0.86 }, { t: 1, v: 1 }] }, duration: 2.4 },
+        { time: 0.3, effect: "particles",  params: { x: s.sx, y: s.sy - 20, count: 50 }, duration: 2.0 },
+        { time: 0.6, effect: "subtitle",   params: { text: "深度，是痛的开始。你很快就会想回来。" }, duration: 4.2 },
+        { time: 1.6, effect: "chime",      params: { freq: 660, vol: 0.18 }, duration: 2.6 },
       ]);
     }
   },
@@ -384,20 +408,132 @@ const ModeSlice4D = {
 };
 
 /* ---------------------------------------------------------------------
- * Director —— 演出导演系统
+ * Audio —— 程序化音频（Web Audio，纯合成，无外部资产）
+ * 用户手势后 ensure() 解锁；rumble 低频轰鸣、chime 钟声/神异泛音。
  * ------------------------------------------------------------------- */
-const Director = {
-  active: [],
-  play(timeline) {
-    timeline.forEach((entry) => {
-      const fx = Director.Registry.create(entry.effect, entry.params);
-      fx.duration = entry.duration || 0.5;
-      fx.start(entry.params);
-      this.active.push(fx);
+const Audio = {
+  ctx: null, master: null,
+  ensure() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!this.ctx) {
+      this.ctx = new AC();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.85;
+      this.master.connect(this.ctx.destination);
+    }
+    if (this.ctx.state === "suspended") this.ctx.resume();
+    return this.ctx;
+  },
+  // 低频轰鸣：频率缓慢下沉，营造"沉没/坍缩"感
+  rumble(freq, dur, vol) {
+    const ctx = this.ensure(); if (!ctx) return;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(freq, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, freq * 0.6), ctx.currentTime + dur);
+    filter.type = "lowpass"; filter.frequency.value = 120;
+    osc.connect(filter); filter.connect(gain); gain.connect(this.master);
+    const now = ctx.currentTime;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(vol, now + 0.05);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    osc.start(now); osc.stop(now + dur + 0.05);
+  },
+  // 钟声/神启：非整数泛音（不属于任何现实乐器），缓慢衰减
+  chime(freq, dur, vol) {
+    const ctx = this.ensure(); if (!ctx) return;
+    const now = ctx.currentTime;
+    const partials = [1, 2.01, 2.98, 4.02, 5.76];
+    partials.forEach((m, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq * m;
+      const g = vol / (i + 1);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(g, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur * (1 - i * 0.12));
+      osc.connect(gain); gain.connect(this.master);
+      osc.start(now); osc.stop(now + dur + 0.1);
     });
   },
-  stopAll() { this.active.forEach((f) => f.end()); this.active = []; },
+};
+
+/* ---------------------------------------------------------------------
+ * Director —— 演出导演系统（完整版）
+ * 时间轴调度（并行/串行）+ 关键帧插值 + 事件回调 + 效果注册表。
+ * ------------------------------------------------------------------- */
+const Director = {
+  active: [],     // 运行中的效果实例
+  _timelines: [], // 调度中的时间轴
+
+  // 缓动函数（关键帧/效果内部共用）
+  easing: {
+    linear: (t) => t,
+    easeIn: (t) => t * t,
+    easeOut: (t) => 1 - (1 - t) * (1 - t),
+    easeInOut: (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2),
+  },
+
+  // 关键帧插值：kfs = [{t, v}, ...]，按归一化时间 t∈[0,1] 线性插值
+  kf(kfs, t) {
+    if (!kfs || !kfs.length) return 1;
+    if (t <= kfs[0].t) return kfs[0].v;
+    for (let i = 0; i < kfs.length - 1; i++) {
+      if (t >= kfs[i].t && t <= kfs[i + 1].t) {
+        const k = (t - kfs[i].t) / (kfs[i + 1].t - kfs[i].t);
+        return U.lerp(kfs[i].v, kfs[i + 1].v, k);
+      }
+    }
+    return kfs[kfs.length - 1].v;
+  },
+
+  play(timeline) {
+    this._timelines.push({
+      elapsed: 0,
+      entries: timeline.map((e) => ({
+        effect: e.effect,
+        params: e.params || {},
+        duration: e.duration,
+        time: e.time || 0,
+        onStart: e.onStart || null,
+        fired: false,
+      })),
+    });
+  },
+
+  _spawn(effect, params, duration, onStart) {
+    const fx = this.Registry.create(effect, params);
+    fx.duration = duration || 0.5;
+    fx.start(params);
+    this.active.push(fx);
+    if (onStart) onStart();
+  },
+
+  stopAll() {
+    this._timelines = [];
+    this.active.forEach((f) => { if (f.end) f.end(); });
+    this.active = [];
+    Render.zoom = 1;
+  },
+
   update(dt) {
+    // 1) 按时间轴调度：到点才实例化（time 字段真正生效，支持并行/串行）
+    for (const tl of this._timelines) {
+      tl.elapsed += dt;
+      for (const e of tl.entries) {
+        if (!e.fired && tl.elapsed >= e.time) {
+          e.fired = true;
+          this._spawn(e.effect, e.params, e.duration, e.onStart);
+        }
+      }
+    }
+    this._timelines = this._timelines.filter((tl) => tl.entries.some((e) => !e.fired));
+
+    // 2) 推进运行中的效果
     this.active.forEach((f) => f.update(dt));
     this.active = this.active.filter((f) => !f.isDone());
   },
@@ -410,23 +546,31 @@ Director.Registry = {
 };
 
 Director.effects = {};
+
+/* —— 闪白（覆盖层，白色）—— */
 Director.effects.flash = () => ({
-  t: 0, duration: 0.3, intensity: 1,
+  t: 0, duration: 0.3, intensity: 1, overlayColor: "255,255,255",
   start(p) { this.t = 0; this.intensity = (p && p.intensity) || 1; },
   update(dt) { this.t += dt; }, end() { this.t = this.duration; }, isDone() { return this.t >= this.duration; },
   alpha() { return (1 - this.t / this.duration) * this.intensity; },
 });
+
+/* —— 震屏 —— */
 Director.effects.cameraShake = () => ({
   t: 0, duration: 0.5, amp: 8,
   start(p) { this.t = 0; this.amp = (p && p.amplitude) || 8; },
   update(dt) { this.t += dt; }, end() { this.t = this.duration; }, isDone() { return this.t >= this.duration; },
   offset() { const k = 1 - this.t / this.duration; return { x: (Math.random() * 2 - 1) * this.amp * k, y: (Math.random() * 2 - 1) * this.amp * k }; },
 });
+
+/* —— 慢动作 —— */
 Director.effects.slowMotion = () => ({
   t: 0, duration: 2, scale: 0.25,
   start(p) { this.t = 0; this.scale = (p && p.scale) || 0.25; AXIS.Time.setTimeScale(this.scale); },
   update(dt) { this.t += dt; }, end() { AXIS.Time.setTimeScale(1.0); this.t = this.duration; }, isDone() { return this.t >= this.duration; },
 });
+
+/* —— 字幕 —— */
 Director.effects.subtitle = () => ({
   t: 0, duration: 2, text: "",
   start(p) { this.t = 0; this.text = (p && p.text) || ""; },
@@ -437,10 +581,126 @@ Director.effects.subtitle = () => ({
     ctx.fillText(this.text, Render.w / 2, Render.h - 70); ctx.restore();
   },
 });
+
+/* —— 转场（淡入/淡出，覆盖层，深色）—— */
+Director.effects.fade = () => ({
+  t: 0, duration: 1, from: 0, to: 1, overlayColor: "11,11,16",
+  start(p) {
+    this.t = 0;
+    this.from = (p && p.from != null) ? p.from : 0;
+    this.to = (p && p.to != null) ? p.to : 1;
+  },
+  update(dt) { this.t += dt; }, end() { this.t = this.duration; }, isDone() { return this.t >= this.duration; },
+  alpha() { const k = U.clamp(this.t / this.duration, 0, 1); return U.lerp(this.from, this.to, Director.easing.easeInOut(k)); },
+});
+
+/* —— 镜头推拉（关键帧插值缩放）—— */
+Director.effects.cameraZoom = () => ({
+  t: 0, duration: 1, kfs: [{ t: 0, v: 1 }, { t: 0.5, v: 1.12 }, { t: 1, v: 1 }],
+  start(p) {
+    this.t = 0;
+    if (p && p.keyframes) this.kfs = p.keyframes;
+    else if (p && p.to) this.kfs = [{ t: 0, v: 1 }, { t: 1, v: p.to }];
+  },
+  update(dt) { this.t += dt; Render.zoom = Director.kf(this.kfs, U.clamp(this.t / this.duration, 0, 1)); },
+  end() { this.t = this.duration; Render.zoom = 1; },
+  isDone() { return this.t >= this.duration; },
+});
+
+/* —— 粒子（上升/飘散）—— */
+Director.effects.particles = () => ({
+  t: 0, duration: 1.6, parts: [], color: "207,214,255",
+  start(p) {
+    this.t = 0; this.parts = [];
+    const count = (p && p.count) || 40;
+    this.color = (p && p.color) || "207,214,255";
+    const sx = (p && p.x != null) ? p.x : Render.w / 2;
+    const sy = (p && p.y != null) ? p.y : Render.h / 2;
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 20 + Math.random() * 90;
+      this.parts.push({ x: sx, y: sy, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 30, life: 1, r: 1 + Math.random() * 2.5 });
+    }
+  },
+  update(dt) {
+    this.t += dt;
+    for (const pt of this.parts) {
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vy += 60 * dt;
+      pt.life -= dt / this.duration;
+    }
+    this.parts = this.parts.filter((p) => p.life > 0);
+  },
+  end() { this.t = this.duration; this.parts = []; },
+  isDone() { return this.t >= this.duration; },
+  draw(ctx) {
+    ctx.save();
+    for (const pt of this.parts) {
+      const a = U.clamp(pt.life, 0, 1);
+      ctx.fillStyle = `rgba(${this.color},${a * 0.9})`;
+      ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  },
+});
+
+/* —— 冲击波（从中心扩散的环）—— */
+Director.effects.impactWave = () => ({
+  t: 0, duration: 0.9, x: 0, y: 0, maxR: 260,
+  start(p) {
+    this.t = 0;
+    this.x = (p && p.x != null) ? p.x : Render.w / 2;
+    this.y = (p && p.y != null) ? p.y : Render.h / 2;
+    this.maxR = (p && p.maxRadius) || 260;
+  },
+  update(dt) { this.t += dt; }, end() { this.t = this.duration; }, isDone() { return this.t >= this.duration; },
+  draw(ctx) {
+    const k = this.t / this.duration;
+    const r = Director.easing.easeOut(k) * this.maxR;
+    const a = (1 - k) * 0.7;
+    ctx.save();
+    ctx.strokeStyle = `rgba(207,214,255,${a})`;
+    ctx.lineWidth = 2 + (1 - k) * 3;
+    ctx.beginPath(); ctx.arc(this.x, this.y, r, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  },
+});
+
+/* —— 低频轰鸣（音频）—— */
+Director.effects.rumble = () => ({
+  t: 0, duration: 1.4, freq: 34, vol: 0.5,
+  start(p) {
+    this.t = 0;
+    this.freq = (p && p.freq) || 34;
+    this.vol = (p && p.vol) || 0.5;
+    AXIS.Audio.rumble(this.freq, this.duration, this.vol);
+  },
+  update(dt) { this.t += dt; }, end() { this.t = this.duration; }, isDone() { return this.t >= this.duration; },
+});
+
+/* —— 钟声（音频）—— */
+Director.effects.chime = () => ({
+  t: 0, duration: 2.6, freq: 440, vol: 0.3,
+  start(p) {
+    this.t = 0;
+    this.freq = (p && p.freq) || 440;
+    this.vol = (p && p.vol) || 0.3;
+    AXIS.Audio.chime(this.freq, this.duration, this.vol);
+  },
+  update(dt) { this.t += dt; }, end() { this.t = this.duration; }, isDone() { return this.t >= this.duration; },
+});
+
 Director.Registry.register("flash", Director.effects.flash);
 Director.Registry.register("cameraShake", Director.effects.cameraShake);
 Director.Registry.register("slowMotion", Director.effects.slowMotion);
 Director.Registry.register("subtitle", Director.effects.subtitle);
+Director.Registry.register("fade", Director.effects.fade);
+Director.Registry.register("cameraZoom", Director.effects.cameraZoom);
+Director.Registry.register("particles", Director.effects.particles);
+Director.Registry.register("impactWave", Director.effects.impactWave);
+Director.Registry.register("rumble", Director.effects.rumble);
+Director.Registry.register("chime", Director.effects.chime);
 
 /* ---------------------------------------------------------------------
  * Presence —— 在场系统
@@ -482,13 +742,29 @@ const Loop = {
     const ctx = Render.ctx;
     let ox = 0, oy = 0;
     Director.active.forEach((f) => { if (f.offset) { const o = f.offset(); ox += o.x; oy += o.y; } });
+    const z = Render.zoom;
+
     ctx.save();
     ctx.clearRect(0, 0, Render.w, Render.h);
     ctx.translate(ox, oy);
+    if (z !== 1) {
+      ctx.translate(Render.w / 2, Render.h / 2);
+      ctx.scale(z, z);
+      ctx.translate(-Render.w / 2, -Render.h / 2);
+    }
     DimensionManager.current().render(ctx);
     Director.active.forEach((f) => { if (f.draw) f.draw(ctx); });
-    Director.active.forEach((f) => { if (f.alpha) { const a = f.alpha(); ctx.fillStyle = `rgba(255,255,255,${a})`; ctx.fillRect(-ox, -oy, Render.w, Render.h); } });
     ctx.restore();
+
+    // 全屏覆盖层（闪白/转场），不受震屏与缩放影响，始终覆盖整屏
+    Director.active.forEach((f) => {
+      if (f.alpha) {
+        const a = f.alpha();
+        const c = f.overlayColor || "255,255,255";
+        ctx.fillStyle = `rgba(${c},${U.clamp(a, 0, 1)})`;
+        ctx.fillRect(0, 0, Render.w, Render.h);
+      }
+    });
   },
 };
 
@@ -496,7 +772,7 @@ const Loop = {
  * Render —— 画布
  * ------------------------------------------------------------------- */
 const Render = {
-  cv: null, ctx: null, w: 0, h: 0,
+  cv: null, ctx: null, w: 0, h: 0, zoom: 1,
   init() {
     this.cv = document.getElementById("stage");
     this.ctx = this.cv.getContext("2d");
@@ -677,17 +953,41 @@ const Debug = {
       <button data-dim="3d">3 · 3D</button>
       <button data-dim="slice4d">4 · 四维切片</button>
       <hr class="sep">
-      <button data-fx="flash">触发 · 闪白</button>
-      <button data-fx="cameraShake">触发 · 震屏</button>
-      <button data-fx="slowMotion">触发 · 慢动作</button>
+      <button data-fx="flash">演出 · 闪白</button>
+      <button data-fx="cameraShake">演出 · 震屏</button>
+      <button data-fx="slowMotion">演出 · 慢动作</button>
+      <button data-fx="particles">演出 · 粒子</button>
+      <button data-fx="impactWave">演出 · 冲击波</button>
+      <button data-fx="cameraZoom">演出 · 镜头推拉</button>
+      <button data-fx="fade">演出 · 转场</button>
+      <button data-fx="rumble">演出 · 低频轰鸣</button>
+      <button data-fx="chime">演出 · 钟声</button>
+      <hr class="sep">
       <button data-reset>重置</button>
     `;
     this.el.addEventListener("click", (e) => {
       const b = e.target.closest("button"); if (!b) return;
+      if (AXIS.Audio) AXIS.Audio.ensure();
       if (b.dataset.dim) AXIS.DimensionManager.switchTo(b.dataset.dim);
-      if (b.dataset.fx) AXIS.Director.play([{ time: 0, effect: b.dataset.fx, params: {}, duration: b.dataset.fx === "slowMotion" ? 2 : 0.5 }]);
+      if (b.dataset.fx) this._triggerFx(b.dataset.fx);
       if (b.dataset.reset) { AXIS.World.resetAll(); AXIS.Director.stopAll(); }
     });
+  },
+  _triggerFx(fx) {
+    const cx = Render.w / 2, cy = Render.h / 2;
+    const timeline = {
+      fade: [
+        { time: 0, effect: "fade", params: { from: 0, to: 1 }, duration: 0.6 },
+        { time: 0.7, effect: "fade", params: { from: 1, to: 0 }, duration: 0.7 },
+      ],
+      cameraZoom: [{ time: 0, effect: "cameraZoom", params: { keyframes: [{ t: 0, v: 1 }, { t: 0.5, v: 1.15 }, { t: 1, v: 1 }] }, duration: 1.4 }],
+      particles: [{ time: 0, effect: "particles", params: { x: cx, y: cy, count: 50 }, duration: 1.8 }],
+      impactWave: [{ time: 0, effect: "impactWave", params: { x: cx, y: cy, maxRadius: 300 }, duration: 1.0 }],
+      rumble: [{ time: 0, effect: "rumble", params: { freq: 36, vol: 0.5 }, duration: 1.6 }],
+      chime: [{ time: 0, effect: "chime", params: { freq: 523.25, vol: 0.3 }, duration: 2.8 }],
+    };
+    if (timeline[fx]) { AXIS.Director.play(timeline[fx]); return; }
+    AXIS.Director.play([{ time: 0, effect: fx, params: {}, duration: fx === "slowMotion" ? 2 : 0.5 }]);
   },
   refreshModeButtons() {
     this.el.querySelectorAll("button[data-dim]").forEach((b) => {
@@ -706,7 +1006,7 @@ const Debug = {
  * 装配与启动
  * ------------------------------------------------------------------- */
 AXIS.Input = Input; AXIS.Time = Time; AXIS.World = World; AXIS.DimensionManager = DimensionManager;
-AXIS.Director = Director; AXIS.Presence = Presence; AXIS.Loop = Loop; AXIS.Debug = Debug;
+AXIS.Director = Director; AXIS.Audio = Audio; AXIS.Presence = Presence; AXIS.Loop = Loop; AXIS.Debug = Debug;
 
 DimensionManager.register("2d", Mode2D);
 DimensionManager.register("iso2.5d", ModeIso25D);
