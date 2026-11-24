@@ -181,6 +181,7 @@ const World = {
   c4: {
     start: { x: 60, z: 300 },
     currentW: 0,
+    glimpse: 0,
     nodes: [
       { x: 120, z: 120, w: 0 },
       { x: 240, z: 200, w: 0 },
@@ -205,6 +206,7 @@ const World = {
 
   shiftSlice(d) {
     this.c4.currentW = (this.c4.currentW + d + 3) % 3;
+    this.c4.glimpse = 1; // 全知一瞥：切 W 的瞬间，所有可能的切片短暂同时显现
     return this.c4.currentW;
   },
 
@@ -215,7 +217,7 @@ const World = {
     this.c1.readCount = 0; this.c1.cracked = false;
     this.c2.fold.z = this.c2.fold.max; this.c2.completed = false;
     this.c3.completed = false;
-    this.c4.currentW = 0; this.c4.completed = false;
+    this.c4.currentW = 0; this.c4.glimpse = 0; this.c4.completed = false;
     this.c5.trail = []; this.c5.completed = false;
     if (AXIS.Progress) AXIS.Progress.done6 = false;
   },
@@ -446,6 +448,7 @@ const ModeIso25D = {
 const Mode3D = {
   scene: null, camera: null, renderer: null,
   playerMesh: null, goalMesh: null, waveMesh: null,
+  worldAxis: null, lightOrb: null, distantMesh: null,
   _fallback: false,
   get ready() { return !!(window.THREE && this.renderer); },
   enter() { if (!window.THREE) { this._fallback = true; return; } this._initThree(); },
@@ -464,6 +467,30 @@ const Mode3D = {
       const grid = new T.GridHelper(720, 24, 0x8f96c9, 0x23233a);
       grid.position.set(280, 0, 80);
       this.scene.add(grid);
+
+      // 世界轴：望不到头的坐标轴（尺度反差 = 崇高，坐标宇宙的脊柱）
+      this.worldAxis = new T.Mesh(new T.BoxGeometry(1.6, 900, 1.6), new T.MeshBasicMaterial({ color: 0xcfd6ff, transparent: true, opacity: 0.38 }));
+      this.worldAxis.position.set(280, 450, 80);
+      this.scene.add(this.worldAxis);
+      // 轴顶的一圈光环（"轴"的端点，遥不可及）
+      const axisHalo = new T.Mesh(new T.TorusGeometry(10, 0.8, 8, 40), new T.MeshBasicMaterial({ color: 0xcfd6ff, transparent: true, opacity: 0.7 }));
+      axisHalo.position.set(280, 898, 80);
+      axisHalo.rotation.x = Math.PI / 2;
+      this.scene.add(axisHalo);
+
+      // 神性光源：高悬的光点（单一光源，神性）——会呼吸
+      this.lightOrb = new T.Mesh(new T.SphereGeometry(7, 20, 20), new T.MeshBasicMaterial({ color: 0xffffff }));
+      this.lightOrb.position.set(280, 330, 80);
+      this.scene.add(this.lightOrb);
+      // 从光点垂直投下的光柱
+      const lightBeam = new T.Mesh(new T.PlaneGeometry(70, 330), new T.MeshBasicMaterial({ color: 0xcfd6ff, transparent: true, opacity: 0.07, side: T.DoubleSide, depthWrite: false }));
+      lightBeam.position.set(280, 165, 80);
+      this.scene.add(lightBeam);
+
+      // 远处半隐巨构（遮蔽/半隐 = 神异：不可直视的庞然）
+      this.distantMesh = new T.Mesh(new T.IcosahedronGeometry(150, 0), new T.MeshBasicMaterial({ color: 0x8f96c9, wireframe: true, transparent: true, opacity: 0.10 }));
+      this.distantMesh.position.set(560, 150, -260);
+      this.scene.add(this.distantMesh);
 
       const boxGeo = new T.BoxGeometry(1, 1, 1);
       World.c2.pillars.forEach((col) => {
@@ -495,6 +522,9 @@ const Mode3D = {
     this.playerMesh.position.set(p.x, p.y + 12, p.z);
     this.waveMesh.position.set(280, 120, World.c2.fold.z);
     this.goalMesh.rotation.y += dt * 1.5;
+    // 神性光源呼吸 + 远处巨构缓慢旋转
+    if (this.lightOrb) { const s = 1 + Math.sin(performance.now() / 1000 * 1.6) * 0.18; this.lightOrb.scale.setScalar(s); }
+    if (this.distantMesh) { this.distantMesh.rotation.y += dt * 0.08; this.distantMesh.rotation.x += dt * 0.03; }
   },
   _updateChapter3(dt) {
     const p = World.player, c2 = World.c2, fold = c2.fold;
@@ -558,6 +588,7 @@ const ModeSlice4D = {
   },
   _updateChapter4(dt) {
     const p = World.player, c4 = World.c4;
+    if (c4.glimpse > 0) c4.glimpse = Math.max(0, c4.glimpse - dt * 1.6); // 全知一瞥缓缓回落
     if (!c4.completed && Math.abs(p.x - c4.gate.x) < 30 && Math.abs(p.z - c4.gate.z) < 30 && c4.currentW === c4.gate.w) {
       c4.completed = true;
       AXIS.Director.play([
@@ -1429,17 +1460,29 @@ function drawSlice4D(ctx) {
 }
 function drawSliceNode(ctx, proj, n) {
   const c4 = World.c4;
-  const active = (n.w === c4.currentW);
+  const current = (n.w === c4.currentW);
+  const glimpsed = c4.glimpse || 0;
   const s = proj(n.x, 0, n.z);
   if (!s) return;
   const top = proj(n.x, 60, n.z);
-  const alpha = active ? 0.9 : 0.10;
-  ctx.strokeStyle = `rgba(207,214,255,${alpha})`;
-  ctx.fillStyle = `rgba(207,214,255,${alpha * 0.25})`;
+  // 幽灵分层：当前切片实亮，其他切片半隐（可瞥见"其他可能"），全知一瞥时统一高亮
+  const alpha = current ? 0.9 : (glimpsed > 0 ? 0.85 : 0.22);
+  const breathe = Math.sin(performance.now() / 1000 * 2 + n.x * 0.7 + n.w) * 0.5 + 0.5;
+  const haloR = (current ? 16 : glimpsed > 0 ? 15 : 9) + breathe * 5;
+  // 呼吸光晕
+  const g = ctx.createRadialGradient(top.sx, top.sy, 0, top.sx, top.sy, haloR);
+  g.addColorStop(0, `rgba(207,214,255,${(0.4 * alpha).toFixed(3)})`);
+  g.addColorStop(1, "rgba(207,214,255,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(top.sx, top.sy, haloR, 0, Math.PI * 2); ctx.fill();
+  // 竖线 + 节点
+  ctx.strokeStyle = `rgba(207,214,255,${alpha.toFixed(3)})`;
+  ctx.fillStyle = `rgba(207,214,255,${(alpha * 0.25).toFixed(3)})`;
   ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(s.sx, s.sy); ctx.lineTo(top.sx, top.sy); ctx.stroke();
-  ctx.beginPath(); ctx.arc(top.sx, top.sy, active ? 8 : 4, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = `rgba(232,230,240,${alpha})`; ctx.font = "10px monospace"; ctx.textAlign = "center";
+  const nodeR = current ? 8 : (glimpsed > 0 ? 7 : 4 + breathe * 1.5);
+  ctx.beginPath(); ctx.arc(top.sx, top.sy, nodeR, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = `rgba(232,230,240,${alpha.toFixed(3)})`; ctx.font = "10px monospace"; ctx.textAlign = "center";
   ctx.fillText(`W${n.w}`, top.sx, top.sy - 12);
 }
 function drawSliceGate(ctx, proj, gate) {
