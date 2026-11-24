@@ -147,13 +147,13 @@ const World = {
       { x: 1400, y: 120, w: 150 },
     ],
     markers: [
-      { id: 1, x: 180, y: 0, hidden: false, read: false },
-      { id: 2, x: 520, y: 0, hidden: false, read: false },
-      { id: 3, x: 470, y: 110, hidden: false, read: false },
-      { id: 4, x: 980, y: 170, hidden: false, read: false },
-      { id: 5, x: 1250, y: 0, hidden: true, read: false },
-      { id: 6, x: 1500, y: 120, hidden: false, read: false },
-      { id: 7, x: 1800, y: 0, hidden: true, read: false },
+      { id: 1, x: 180, y: 0, hidden: false, read: false, text: "你看见了我" },
+      { id: 2, x: 520, y: 0, hidden: false, read: false, text: "平面，也有背面" },
+      { id: 3, x: 470, y: 110, hidden: false, read: false, text: "高度，是第一次抬头" },
+      { id: 4, x: 980, y: 170, hidden: false, read: false, text: "高处，看得见来路" },
+      { id: 5, x: 1250, y: 0, hidden: true, read: false, text: "看不见的，也在" },
+      { id: 6, x: 1500, y: 120, hidden: false, read: false, text: "边界，是一种想象" },
+      { id: 7, x: 1800, y: 0, hidden: true, read: false, text: "尽头，是另一个开始" },
     ],
     blanks: [
       { x: 1250, radius: 130, reveal: 0, markerId: 5 },
@@ -299,9 +299,15 @@ const Mode2D = {
       const dx = p.x - m.x, dy = p.y - m.y;
       if (Math.hypot(dx, dy) < 45) {
         m.read = true; c1.readCount++;
+        // 五声音阶（宫商角徵羽）：每读一座，音阶升一级——"顿悟即升维"
+        const freq = [261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33][m.id - 1] || 392;
+        const sx = m.x - this.camera.x;
+        const sy = (Render.h - 120) - m.y - 30;
         AXIS.Director.play([
-          { time: 0.0, effect: "subtitle", params: { text: `界碑 ${m.id}/${c1.totalMarkers} · 世界的边界又短了一尺` }, duration: 2.2 },
-          { time: 0.0, effect: "chime", params: { freq: 392 + m.id * 24, vol: 0.08 }, duration: 1.2 },
+          { time: 0.0,  effect: "chime",      params: { freq, vol: 0.16 }, duration: 2.6 },
+          { time: 0.0,  effect: "impactWave", params: { x: sx, y: sy, maxRadius: 120 }, duration: 0.8 },
+          { time: 0.05, effect: "particles",  params: { x: sx, y: sy, count: 14, color: "232,230,240" }, duration: 1.4 },
+          { time: 0.35, effect: "subtitle",   params: { text: m.text, x: Render.w / 2, y: Render.h * 0.3, font: "20px 'Kaiti SC', 'STKaiti', 'Songti SC', 'STSong', 'SimSun', serif" }, duration: 2.6 },
         ]);
       }
     }
@@ -751,13 +757,18 @@ Director.effects.slowMotion = () => ({
 });
 
 Director.effects.subtitle = () => ({
-  t: 0, duration: 2, text: "",
-  start(p) { this.t = 0; this.text = (p && p.text) || ""; },
+  t: 0, duration: 2, text: "", x: null, y: null, font: null,
+  start(p) {
+    this.t = 0; this.text = (p && p.text) || "";
+    this.x = (p && p.x != null) ? p.x : null;
+    this.y = (p && p.y != null) ? p.y : null;
+    this.font = (p && p.font) || null;
+  },
   update(dt) { this.t += dt; }, end() { this.t = this.duration; }, isDone() { return this.t >= this.duration; },
   draw(ctx) {
     const a = this.t < 0.3 ? this.t / 0.3 : (this.duration - this.t < 0.4 ? (this.duration - this.t) / 0.4 : 1);
-    ctx.save(); ctx.fillStyle = `rgba(232,230,240,${U.clamp(a, 0, 1)})`; ctx.font = "16px 'SF Mono', monospace"; ctx.textAlign = "center";
-    ctx.fillText(this.text, Render.w / 2, Render.h - 70); ctx.restore();
+    ctx.save(); ctx.fillStyle = `rgba(232,230,240,${U.clamp(a, 0, 1)})`; ctx.font = this.font || "16px 'SF Mono', monospace"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(this.text, this.x != null ? this.x : Render.w / 2, this.y != null ? this.y : Render.h - 70); ctx.restore();
   },
 });
 
@@ -1193,29 +1204,70 @@ function drawPlatforms2D(ctx, GROUND) {
   });
 }
 function drawMarkers2D(ctx, GROUND) {
+  const p = World.player;
   World.c1.markers.forEach((m) => {
     if (m.hidden && !World._blankRevealed(m.id)) return;
     const revealed = m.hidden ? World.c1.blanks.find((b) => b.markerId === m.id).reveal : 1;
-    const alpha = m.read ? 1 : 0.45 * revealed;
     const baseY = GROUND - m.y;
-    ctx.strokeStyle = `rgba(207,214,255,${alpha})`; ctx.fillStyle = `rgba(207,214,255,${alpha * 0.5})`; ctx.lineWidth = 1.5;
-    ctx.fillRect(m.x - 3, baseY - 46, 6, 46); ctx.strokeRect(m.x - 3, baseY - 46, 6, 46);
-    ctx.beginPath(); ctx.arc(m.x, baseY - 50, 4, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = `rgba(232,230,240,${alpha})`; ctx.font = "11px monospace"; ctx.textAlign = "center";
-    ctx.fillText(String(m.id), m.x, baseY - 60);
-    if (m.read) ctx.fillText("✓", m.x, baseY - 72);
+    const breathe = Math.sin(performance.now() / 1000 * 2 + m.id) * 0.5 + 0.5;
+    const dist = Math.hypot(p.x - m.x, p.y - m.y);
+    const near = U.clamp(1 - dist / 90, 0, 1);        // 靠近引导：它在你靠近时亮起
+    const alpha = m.read ? 0.9 : (0.35 + 0.3 * near) * revealed;
+    const floatY = baseY - 4 - breathe * 2;            // 悬浮
+
+    // 呼吸光晕
+    const haloR = 26 + breathe * 10 + near * 18;
+    const g = ctx.createRadialGradient(m.x, floatY - 20, 0, m.x, floatY - 20, haloR);
+    g.addColorStop(0, `rgba(207,214,255,${(0.35 * alpha).toFixed(3)})`);
+    g.addColorStop(1, "rgba(207,214,255,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(m.x, floatY - 20, haloR, 0, Math.PI * 2); ctx.fill();
+
+    // 碑身（细长悬浮碑石）
+    ctx.fillStyle = `rgba(207,214,255,${(alpha * 0.55).toFixed(3)})`;
+    ctx.strokeStyle = `rgba(207,214,255,${alpha.toFixed(3)})`;
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(m.x - 2.5, floatY - 34, 5, 34);
+    ctx.strokeRect(m.x - 2.5, floatY - 34, 5, 34);
+
+    // 顶部光点
+    const dotR = m.read ? 4.5 : 3 + breathe * 1.5;
+    ctx.fillStyle = `rgba(232,230,240,${alpha.toFixed(3)})`;
+    ctx.beginPath(); ctx.arc(m.x, floatY - 38, dotR, 0, Math.PI * 2); ctx.fill();
+
+    // 编号 / 已读标记
+    ctx.fillStyle = `rgba(232,230,240,${(alpha * 0.8).toFixed(3)})`;
+    ctx.font = "10px monospace"; ctx.textAlign = "center";
+    if (m.read) ctx.fillText("✓", m.x, floatY - 48);
+    else ctx.fillText(String(m.id), m.x, floatY - 48);
   });
 }
 function drawBlanks2D(ctx, GROUND) {
+  const y = GROUND;
   World.c1.blanks.forEach((b) => {
-    const y = GROUND;
-    if (b.reveal > 0.01) {
+    const breathe = Math.sin(performance.now() / 1000 * 2 + b.x) * 0.5 + 0.5;
+    const r = b.reveal;
+    // 虚实相生：凝视空白，实才显形
+    if (r > 0.01) {
       const g = ctx.createRadialGradient(b.x, y, 0, b.x, y, b.radius);
-      g.addColorStop(0, `rgba(207,214,255,${0.10 * b.reveal})`); g.addColorStop(1, "rgba(207,214,255,0)");
-      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(b.x, y, b.radius, 0, Math.PI * 2); ctx.fill();
+      g.addColorStop(0, `rgba(207,214,255,${(0.12 * r).toFixed(3)})`);
+      g.addColorStop(0.6, `rgba(207,214,255,${(0.05 * r).toFixed(3)})`);
+      g.addColorStop(1, "rgba(207,214,255,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(b.x, y, b.radius, 0, Math.PI * 2); ctx.fill();
     }
-    ctx.strokeStyle = `rgba(207,214,255,${0.08 + 0.12 * b.reveal})`; ctx.setLineDash([4, 6]);
-    ctx.beginPath(); ctx.arc(b.x, y, b.radius * 0.7, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+    // 虚线圆：未显形时极淡（虚），显形时转实并脉动
+    const ringR = b.radius * 0.7 * (1 + 0.04 * Math.sin(performance.now() / 1000 * 1.5));
+    ctx.strokeStyle = `rgba(207,214,255,${(0.05 + 0.5 * r).toFixed(3)})`;
+    ctx.setLineDash([4, 6 - 3 * r]);
+    ctx.lineWidth = 1 + 0.5 * r;
+    ctx.beginPath(); ctx.arc(b.x, y, ringR, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+    // 未显形时的低语光点（"这里有东西，尚未被看见"）
+    if (r < 0.999) {
+      ctx.fillStyle = `rgba(232,230,240,${(0.25 * (1 - r)).toFixed(3)})`;
+      ctx.beginPath(); ctx.arc(b.x, y, 2 + breathe * 1.5, 0, Math.PI * 2); ctx.fill();
+    }
   });
 }
 function drawPlayer2D(ctx, GROUND) {
