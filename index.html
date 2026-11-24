@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>降维 · 第一章《平面》</title>
+<title>降维 · 第二章《裂隙》</title>
 <style>
   :root {
     --bg: #0b0b10;
@@ -17,7 +17,7 @@
   #stage { display: block; width: 100%; height: 100%; background: var(--bg); cursor: crosshair; }
   #debug {
     position: fixed; top: 12px; left: 12px; z-index: 10;
-    min-width: 220px; padding: 10px 12px;
+    min-width: 230px; padding: 10px 12px;
     background: rgba(10, 10, 16, 0.72); backdrop-filter: blur(6px);
     border: 1px solid rgba(207, 214, 255, 0.18); border-radius: 8px;
     font-size: 12px; line-height: 1.7; user-select: none;
@@ -41,14 +41,15 @@
 <body>
 <canvas id="stage"></canvas>
 <div id="debug"></div>
-<div class="hint">← → / A D 移动 · 空格 / ↑ 跳跃 · 数字键 1-4 切换维度 · L 慢动作</div>
+<div class="hint">2D：← → 移动 · 空格 跳跃 · ↑ ↓ 前后 | 等距：← → 前后 · ↑ ↓ 上下 · 数字键 1-4 切换维度 · L 慢动作</div>
 
 <script>
 "use strict";
 /* =========================================================================
- * 《降维》第二阶段 —— 第一章《平面》：2D 主模式完整版
- * 玩法：横版移动 + 跳跃 + 界碑读取 + 留白显形 + 裂缝事件
- * 架构不变：Loop / Time / Input / Director / DimensionManager / Presence / Debug
+ * 《降维》第三阶段 —— 第二章《裂隙》：2.5D 等距模式
+ * 架构：玩家统一逻辑坐标 (x, y, z)，y 为离地高度。
+ *       2D 模式用横版投影渲染第一章数据；2.5D 模式用等距投影渲染第二章数据。
+ *       切换维度时保留玩家逻辑坐标。
  * ========================================================================= */
 
 window.AXIS = {};
@@ -61,7 +62,6 @@ const U = {
   lerp: (a, b, t) => a + (b - a) * t,
   now: () => performance.now() / 1000,
   DEG30: Math.PI / 6,
-  aabb: (ax, ay, aw, ah, bx, by, bw, bh) => ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by,
 };
 
 /* ---------------------------------------------------------------------
@@ -83,17 +83,23 @@ const Input = {
     if (k === "3") AXIS.DimensionManager.switchTo("3d");
     if (k === "4") AXIS.DimensionManager.switchTo("slice4d");
   },
-  axisX() {
-    let x = 0;
-    if (this.keys["arrowleft"] || this.keys["a"]) x -= 1;
-    if (this.keys["arrowright"] || this.keys["d"]) x += 1;
-    return x;
+  x() {
+    let v = 0;
+    if (this.keys["arrowleft"] || this.keys["a"]) v -= 1;
+    if (this.keys["arrowright"] || this.keys["d"]) v += 1;
+    return v;
   },
-  jumpHeld() { return !!(this.keys[" "] || this.keys["arrowup"] || this.keys["w"]); },
+  z() {
+    let v = 0;
+    if (this.keys["arrowup"] || this.keys["w"]) v -= 1;   // 前方（z 减小）
+    if (this.keys["arrowdown"] || this.keys["s"]) v += 1; // 后方（z 增大）
+    return v;
+  },
+  jumpHeld() { return !!(this.keys[" "] || this.keys["j"]); },
 };
 
 /* ---------------------------------------------------------------------
- * Time —— 时间系统（时间维 T 骨架）
+ * Time —— 时间系统
  * ------------------------------------------------------------------- */
 const Time = {
   timeScale: 1.0,
@@ -102,138 +108,69 @@ const Time = {
 };
 
 /* ---------------------------------------------------------------------
- * World —— 第一章《平面》关卡数据（纯数据 + 物理）
- * 铁律：数据与渲染解耦
+ * World —— 统一逻辑坐标 (x, y, z)。y = 离地高度。
+ * 第一章《平面》数据 c1（横版）；第二章《裂隙》数据 c2（等距）。
  * ------------------------------------------------------------------- */
 const World = {
-  // 玩家（x 中心，y 脚底）
-  player: { x: 100, y: 0, vx: 0, vy: 0, w: 16, h: 30, onGround: false, facing: 1, walkPhase: 0 },
-  GRAVITY: 1600,
-  MOVE_SPEED: 230,
-  JUMP_V: -560,
+  player: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, onGround: false, facing: 1, walkPhase: 0, w: 16, h: 30 },
+  GRAVITY: 1500, MOVE_SPEED: 190, JUMP_V: 560,
 
-  // 平台（地面 + 悬浮平台）
-  platforms: [
-    { x: -200, y: 440, w: 2400, h: 300 },   // 地面
-    { x: 400,  y: 340, w: 140, h: 16 },     // 平台 1
-    { x: 900,  y: 280, w: 160, h: 16 },     // 平台 2
-    { x: 1400, y: 330, w: 140, h: 16 },     // 平台 3
-  ],
-
-  // 界碑（id 1~7）。hidden 的界碑藏在空白区，需凝视显形
-  markers: [
-    { id: 1, x: 180,  y: 440, hidden: false, read: false },
-    { id: 2, x: 520,  y: 440, hidden: false, read: false },
-    { id: 3, x: 470,  y: 340, hidden: false, read: false },
-    { id: 4, x: 980,  y: 280, hidden: false, read: false },
-    { id: 5, x: 1250, y: 440, hidden: true,  read: false },
-    { id: 6, x: 1500, y: 330, hidden: false, read: false },
-    { id: 7, x: 1800, y: 440, hidden: true,  read: false },
-  ],
-
-  // 留白区（虚：未被看见的维度）。凝视（靠近）后显形，显现隐藏界碑
-  blanks: [
-    { x: 1250, y: 440, radius: 130, reveal: 0, markerId: 5 },
-    { x: 1800, y: 440, radius: 150, reveal: 0, markerId: 7 },
-  ],
-
-  // 摄像机
-  camera: { x: 0 },
-  worldW: 2000,
-
-  // 进度
-  readCount: 0,
-  totalMarkers: 7,
-  cracked: false,
-
-  reset() {
-    this.player.x = 100; this.player.y = 0; this.player.vx = 0; this.player.vy = 0;
-    this.markers.forEach((m) => { m.read = false; });
-    this.blanks.forEach((b) => { b.reveal = 0; });
-    this.readCount = 0; this.cracked = false;
-    this.camera.x = 0;
+  // ---- 第一章《平面》（2D 横版）----
+  c1: {
+    platforms: [
+      { x: 400, y: 110, w: 150 },
+      { x: 900, y: 170, w: 170 },
+      { x: 1400, y: 120, w: 150 },
+    ],
+    markers: [
+      { id: 1, x: 180, y: 0, hidden: false, read: false },
+      { id: 2, x: 520, y: 0, hidden: false, read: false },
+      { id: 3, x: 470, y: 110, hidden: false, read: false },
+      { id: 4, x: 980, y: 170, hidden: false, read: false },
+      { id: 5, x: 1250, y: 0, hidden: true, read: false },
+      { id: 6, x: 1500, y: 120, hidden: false, read: false },
+      { id: 7, x: 1800, y: 0, hidden: true, read: false },
+    ],
+    blanks: [
+      { x: 1250, radius: 130, reveal: 0, markerId: 5 },
+      { x: 1800, radius: 150, reveal: 0, markerId: 7 },
+    ],
+    readCount: 0, totalMarkers: 7, cracked: false,
   },
 
-  update(dt) {
-    const p = this.player;
-    const dir = Input.axisX();
-
-    // 水平
-    p.vx = dir * this.MOVE_SPEED;
-    p.x += p.vx * dt;
-    if (p.vx !== 0) p.facing = p.vx > 0 ? 1 : -1;
-    if (dir !== 0) p.walkPhase += dt * 10;
-
-    // 垂直（重力）
-    p.vy += this.GRAVITY * dt;
-    p.y += p.vy * dt;
-    p.onGround = false;
-
-    // 平台碰撞（从上方落地）
-    for (const plat of this.platforms) {
-      if (p.vy >= 0 &&
-          p.x + p.w / 2 > plat.x && p.x - p.w / 2 < plat.x + plat.w &&
-          p.y >= plat.y && p.y - p.vy * dt <= plat.y) {
-        p.y = plat.y;
-        p.vy = 0;
-        p.onGround = true;
-      }
-    }
-
-    // 跳跃
-    if (Input.jumpHeld() && p.onGround) {
-      p.vy = this.JUMP_V;
-      p.onGround = false;
-    }
-
-    // 世界边界 clamp
-    p.x = U.clamp(p.x, 20, this.worldW - 20);
-
-    // 界碑读取（靠近自动读取）
-    for (const m of this.markers) {
-      if (m.read) continue;
-      if (!m.hidden || this._blankRevealed(m.id)) {
-        const dx = p.x - m.x, dy = (p.y - 30) - m.y;   // 界碑约在脚底上方
-        if (Math.hypot(dx, dy) < 40) {
-          m.read = true;
-          this.readCount++;
-          AXIS.Director.play([{ time: 0, effect: "subtitle", params: { text: `界碑 ${m.id}/${this.totalMarkers} · 世界的边界又短了一尺` }, duration: 2.2 }]);
-        }
-      }
-    }
-
-    // 留白显形（凝视：靠近则 reveal 上升）
-    for (const b of this.blanks) {
-      const dx = p.x - b.x, dy = p.y - b.y;
-      const d = Math.hypot(dx, dy);
-      const target = d < b.radius ? 1 : 0;
-      b.reveal += (target - b.reveal) * Math.min(1, dt * 2.5);
-      b.reveal = U.clamp(b.reveal, 0, 1);
-    }
-
-    // 裂缝事件：读完所有界碑，触发第一次折叠
-    if (!this.cracked && this.readCount >= this.totalMarkers) {
-      this.cracked = true;
-      AXIS.Director.play([
-        { time: 0.0, effect: "flash",       params: { intensity: 0.85 }, duration: 0.3 },
-        { time: 0.1, effect: "cameraShake", params: { amplitude: 14 }, duration: 0.7 },
-        { time: 0.4, effect: "subtitle",    params: { text: "世界第一次感到了痛" }, duration: 3.0 },
-      ]);
-    }
-
-    // 摄像机跟随
-    const targetCam = U.clamp(p.x - Render.w * 0.4, 0, this.worldW - Render.w);
-    this.camera.x += (targetCam - this.camera.x) * Math.min(1, dt * 6);
+  // ---- 第二章《裂隙》（2.5D 等距）----
+  c2: {
+    // 柱子：既是 2D 横版的平台，又是 2.5D 的遮挡物（统一 3D 逻辑坐标）
+    pillars: [
+      { x: 150, z: 60,  w: 80, d: 80, h: 110 },
+      { x: 380, z: -40, w: 80, d: 80, h: 150 },
+      { x: 260, z: 200, w: 80, d: 80, h: 130 },
+      { x: 470, z: 130, w: 80, d: 80, h: 170 },
+      { x: 60,  z: 230, w: 80, d: 80, h: 120 },
+    ],
+    goal: { x: 520, z: -160 },
+    start: { x: 60, z: 180 },
+    fold: { z: 320, dir: -1, min: -180, max: 320, band: 18, speed: 150 },
+    completed: false,
   },
 
+  bounds: { xMin: -80, xMax: 640, zMin: -200, zMax: 360 },
+
+  resetAll() {
+    Object.assign(this.player, { x: 60, y: 0, z: 180, vx: 0, vy: 0, vz: 0, onGround: false, facing: 1, walkPhase: 0 });
+    this.c1.markers.forEach((m) => { m.read = false; });
+    this.c1.blanks.forEach((b) => { b.reveal = 0; });
+    this.c1.readCount = 0; this.c1.cracked = false;
+    this.c2.fold.z = this.c2.fold.max; this.c2.completed = false;
+  },
   _blankRevealed(markerId) {
-    const b = this.blanks.find((b) => b.markerId === markerId);
+    const b = this.c1.blanks.find((b) => b.markerId === markerId);
     return b ? b.reveal >= 0.999 : true;
   },
 };
 
 /* ---------------------------------------------------------------------
- * DimensionManager —— 维度模式管理器
+ * DimensionManager
  * ------------------------------------------------------------------- */
 const DimensionManager = {
   modes: {},
@@ -253,56 +190,175 @@ const DimensionManager = {
   currentId() { return this._currentId; },
 };
 
-/* ----- IDimensionMode：2D 横版主模式 ----- */
+/* ---------------------------------------------------------------------
+ * 共享：玩家物理（按当前模式给定移动向量 + 是否需要跳跃）
+ * ------------------------------------------------------------------- */
+function stepPlayerPhysics(dt, moveX, moveZ, doJump, groundY) {
+  const p = World.player;
+  p.vx = moveX * World.MOVE_SPEED;
+  p.vz = moveZ * World.MOVE_SPEED;
+  p.x += p.vx * dt;
+  p.z += p.vz * dt;
+  if (p.vx !== 0) p.facing = p.vx > 0 ? 1 : -1;
+  if (moveX !== 0 || moveZ !== 0) p.walkPhase += dt * 10;
+
+  p.vy -= World.GRAVITY * dt;
+  p.y += p.vy * dt;
+  p.onGround = false;
+
+  // 落地
+  if (p.y <= groundY) { p.y = groundY; p.vy = 0; p.onGround = true; }
+  // 落平台/柱顶
+  for (const plat of World.c1.platforms) {
+    if (p.vy <= 0 && p.x + p.w / 2 > plat.x && p.x - p.w / 2 < plat.x + plat.w &&
+        p.y >= plat.y && p.y - p.vy * dt <= plat.y) {
+      p.y = plat.y; p.vy = 0; p.onGround = true;
+    }
+  }
+  if (doJump && p.onGround) { p.vy = World.JUMP_V; p.onGround = false; }
+
+  // 边界
+  p.x = U.clamp(p.x, World.bounds.xMin, World.bounds.xMax);
+  p.z = U.clamp(p.z, World.bounds.zMin, World.bounds.zMax);
+}
+
+/* ----- IDimensionMode：2D 横版（第一章《平面》）----- */
 const Mode2D = {
+  camera: { x: 0 },
   enter() {},
   exit() {},
-  update() {},
+  update(dt) {
+    const p = World.player;
+    const mx = Input.x();
+    const mz = Input.z() * 0.25;   // 横版里 z 仅微调（前后）
+    stepPlayerPhysics(dt, mx, mz, Input.jumpHeld(), 0);
+    this._updateChapter1(dt);
+
+    // 摄像机
+    const target = U.clamp(p.x - Render.w * 0.4, 0, 2000 - Render.w);
+    this.camera.x += (target - this.camera.x) * Math.min(1, dt * 6);
+  },
+  _updateChapter1(dt) {
+    const p = World.player;
+    const c1 = World.c1;
+    // 界碑读取
+    for (const m of c1.markers) {
+      if (m.read) continue;
+      if (m.hidden && !World._blankRevealed(m.id)) continue;
+      const dx = p.x - m.x, dy = p.y - m.y;
+      if (Math.hypot(dx, dy) < 45) {
+        m.read = true; c1.readCount++;
+        AXIS.Director.play([{ time: 0, effect: "subtitle", params: { text: `界碑 ${m.id}/${c1.totalMarkers} · 世界的边界又短了一尺` }, duration: 2.2 }]);
+      }
+    }
+    // 留白显形
+    for (const b of c1.blanks) {
+      const d = Math.abs(p.x - b.x) + Math.abs(p.y) * 0.5;
+      const target = d < b.radius ? 1 : 0;
+      b.reveal += (target - b.reveal) * Math.min(1, dt * 2.5);
+      b.reveal = U.clamp(b.reveal, 0, 1);
+    }
+    // 裂缝
+    if (!c1.cracked && c1.readCount >= c1.totalMarkers) {
+      c1.cracked = true;
+      AXIS.Director.play([
+        { time: 0.0, effect: "flash", params: { intensity: 0.85 }, duration: 0.3 },
+        { time: 0.1, effect: "cameraShake", params: { amplitude: 14 }, duration: 0.7 },
+        { time: 0.4, effect: "subtitle", params: { text: "世界第一次感到了痛" }, duration: 3.0 },
+      ]);
+    }
+  },
   render(ctx) {
-    const cam = AXIS.World.camera.x;
+    const cam = this.camera.x;
+    const GROUND = Render.h - 120;
     ctx.save();
     ctx.translate(-cam, 0);
-
-    drawSky(ctx, cam);
-    drawPlatforms(ctx);
-    drawBlanks(ctx);
-    drawMarkers(ctx);
-    drawPlayer(ctx);
-
+    drawSky2D(ctx, cam, GROUND);
+    drawPlatforms2D(ctx, GROUND);
+    drawMarkers2D(ctx, GROUND);
+    drawBlanks2D(ctx, GROUND);
+    drawPlayer2D(ctx, GROUND);
     ctx.restore();
-
-    // 提示文字（屏幕空间）
-    drawHUD(ctx);
+    drawHUD2D(ctx);
   },
-  worldToScreen(x, y, z) { return { sx: x - AXIS.World.camera.x, sy: y }; },
+  worldToScreen(x, y, z) { return { sx: x - this.camera.x, sy: (Render.h - 120) - y }; },
 };
 
-/* ----- IDimensionMode：2.5D 等距（占位，用逻辑坐标投影）----- */
+/* ----- IDimensionMode：2.5D 等距（第二章《裂隙》）----- */
 const ModeIso25D = {
-  enter() {},
+  camX: 0, camY: 0,
+  enter() {
+    // 切换进等距：保留玩家 x/z，y 归到地面
+    const p = World.player;
+    if (p.y > 0) p.y = 0;
+  },
   exit() {},
-  update() {},
+  update(dt) {
+    const p = World.player;
+    const mx = Input.x();
+    const mz = Input.z();
+    stepPlayerPhysics(dt, mx, mz, Input.jumpHeld(), 0);
+    this._updateChapter2(dt);
+  },
+  _updateChapter2(dt) {
+    const p = World.player;
+    const c2 = World.c2;
+    const fold = c2.fold;
+
+    // 折叠波单向扫（z 大 → z 小），到底重置
+    fold.z += fold.dir * fold.speed * dt;
+    if (fold.z <= fold.min) { fold.z = fold.max; }
+
+    // 是否被柱子遮挡
+    let shielded = false;
+    for (const col of c2.pillars) {
+      if (Math.abs(p.x - col.x) <= col.w / 2 + 6 && p.z <= col.z) { shielded = true; break; }
+    }
+
+    // 折叠判定：光墙扫到玩家，且未被遮挡
+    if (Math.abs(fold.z - p.z) < fold.band && !shielded && !c2.completed) {
+      AXIS.Director.play([
+        { time: 0.0, effect: "flash", params: { intensity: 0.7 }, duration: 0.25 },
+        { time: 0.1, effect: "cameraShake", params: { amplitude: 10 }, duration: 0.5 },
+        { time: 0.2, effect: "subtitle", params: { text: "被光扫到了 —— 你开始折叠" }, duration: 1.8 },
+      ]);
+      Object.assign(p, { x: c2.start.x, z: c2.start.z, y: 0, vx: 0, vy: 0, vz: 0 });
+    }
+
+    // 到达裂隙目标
+    if (!c2.completed && Math.abs(p.x - c2.goal.x) < 30 && Math.abs(p.z - c2.goal.z) < 30) {
+      c2.completed = true;
+      AXIS.Director.play([
+        { time: 0.0, effect: "flash", params: { intensity: 0.4 }, duration: 0.4 },
+        { time: 0.2, effect: "subtitle", params: { text: "深度，是痛的开始。你很快就会想回来。" }, duration: 4.0 },
+      ]);
+    }
+  },
   render(ctx) {
-    ctx.fillStyle = "rgba(207,214,255,0.35)";
-    ctx.font = "14px monospace";
-    ctx.fillText("2.5D 等距（占位）· 逻辑坐标投影", 40, 60);
-    World.platforms.forEach((plat) => {
-      const p = this.worldToScreen(plat.x, plat.y, 0);
-      ctx.fillStyle = "rgba(207,214,255,0.12)";
-      ctx.fillRect(p.sx, p.sy, plat.w * 0.7, 10);
+    const p = World.player;
+    const c2 = World.c2;
+    const cx = Render.w / 2, cy = Render.h / 2 - 30;
+
+    // 收集待绘制物体，按 depth = x + z 排序（画家算法：远先近后）
+    const items = [];
+    c2.pillars.forEach((col) => items.push({ type: "pillar", col, depth: col.x + col.z }));
+    items.push({ type: "player", depth: p.x + p.z });
+    items.push({ type: "goal", depth: c2.goal.x + c2.goal.z });
+    items.sort((a, b) => a.depth - b.depth);
+
+    drawIsoGround(ctx, cx, cy);
+
+    items.forEach((it) => {
+      if (it.type === "pillar") drawPillar(ctx, cx, cy, it.col);
+      else if (it.type === "player") drawPlayerIso(ctx, cx, cy);
+      else if (it.type === "goal") drawGoal(ctx, cx, cy, c2.goal);
     });
-    World.markers.forEach((m) => {
-      if (m.hidden && !World._blankRevealed(m.id)) return;
-      const p = this.worldToScreen(m.x, m.y - 20, 0);
-      ctx.fillStyle = m.read ? "#e8e6f0" : "rgba(207,214,255,0.5)";
-      ctx.beginPath(); ctx.arc(p.sx, p.sy, 5, 0, Math.PI * 2); ctx.fill();
-    });
-    const pp = this.worldToScreen(World.player.x, World.player.y - 15, 0);
-    ctx.fillStyle = "#e8e6f0";
-    ctx.fillRect(pp.sx - 8, pp.sy - 15, 16, 15);
+
+    drawFoldWave(ctx, cx, cy, c2.fold);
+    drawHUD25D(ctx);
   },
   worldToScreen(x, y, z) {
-    const cx = Render.w / 2, cy = 300;
+    const cx = Render.w / 2, cy = Render.h / 2 - 30;
     return { sx: cx + (x - z) * Math.cos(U.DEG30), sy: cy + (x + z) * Math.sin(U.DEG30) - y };
   },
 };
@@ -311,19 +367,8 @@ const ModeIso25D = {
 const Mode3D = {
   enter() {}, exit() {}, update() {},
   render(ctx) {
-    ctx.fillStyle = "rgba(207,214,255,0.35)";
-    ctx.font = "14px monospace";
+    ctx.fillStyle = "rgba(207,214,255,0.35)"; ctx.font = "14px monospace";
     ctx.fillText("3D 模式（占位）· 正式版接 Three.js", 40, 80);
-    const cx = Render.w / 2, cy = 240, s = 60;
-    ctx.strokeStyle = "rgba(207,214,255,0.5)";
-    ctx.strokeRect(cx - s, cy - s, s * 2, s * 2);
-    ctx.beginPath();
-    ctx.moveTo(cx - s, cy - s); ctx.lineTo(cx - s + 40, cy - s - 40);
-    ctx.moveTo(cx + s, cy - s); ctx.lineTo(cx + s + 40, cy - s - 40);
-    ctx.moveTo(cx - s, cy + s); ctx.lineTo(cx - s + 40, cy + s - 40);
-    ctx.moveTo(cx + s, cy + s); ctx.lineTo(cx + s + 40, cy + s - 40);
-    ctx.stroke();
-    ctx.strokeRect(cx - s + 40, cy - s - 40, s * 2, s * 2);
   },
   worldToScreen() { return { sx: Render.w / 2, sy: 240 }; },
 };
@@ -332,16 +377,8 @@ const Mode3D = {
 const ModeSlice4D = {
   enter() {}, exit() {}, update() {},
   render(ctx) {
-    ctx.fillStyle = "rgba(207,214,255,0.35)";
-    ctx.font = "14px monospace";
+    ctx.fillStyle = "rgba(207,214,255,0.35)"; ctx.font = "14px monospace";
     ctx.fillText("四维切片模式（占位）· W 轴切片演示", 40, 80);
-    const cx = Render.w / 2, cy = 240;
-    for (let i = 0; i < 5; i++) {
-      ctx.strokeStyle = `rgba(207,214,255,${0.7 - i * 0.12})`;
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, 30 + i * 28, 30 + i * 28, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
   },
   worldToScreen() { return { sx: Render.w / 2, sy: 240 }; },
 };
@@ -369,61 +406,37 @@ const Director = {
 Director.Registry = {
   factories: {},
   register(name, factory) { this.factories[name] = factory; },
-  create(name, params) {
-    const f = this.factories[name];
-    if (!f) throw new Error("未注册的效果: " + name);
-    return f();
-  },
+  create(name, params) { const f = this.factories[name]; if (!f) throw new Error("未注册效果: " + name); return f(); },
 };
 
 Director.effects = {};
-
 Director.effects.flash = () => ({
   t: 0, duration: 0.3, intensity: 1,
   start(p) { this.t = 0; this.intensity = (p && p.intensity) || 1; },
-  update(dt) { this.t += dt; },
-  end() { this.t = this.duration; },
-  isDone() { return this.t >= this.duration; },
+  update(dt) { this.t += dt; }, end() { this.t = this.duration; }, isDone() { return this.t >= this.duration; },
   alpha() { return (1 - this.t / this.duration) * this.intensity; },
 });
-
 Director.effects.cameraShake = () => ({
   t: 0, duration: 0.5, amp: 8,
   start(p) { this.t = 0; this.amp = (p && p.amplitude) || 8; },
-  update(dt) { this.t += dt; },
-  end() { this.t = this.duration; },
-  isDone() { return this.t >= this.duration; },
-  offset() {
-    const k = 1 - this.t / this.duration;
-    return { x: (Math.random() * 2 - 1) * this.amp * k, y: (Math.random() * 2 - 1) * this.amp * k };
-  },
+  update(dt) { this.t += dt; }, end() { this.t = this.duration; }, isDone() { return this.t >= this.duration; },
+  offset() { const k = 1 - this.t / this.duration; return { x: (Math.random() * 2 - 1) * this.amp * k, y: (Math.random() * 2 - 1) * this.amp * k }; },
 });
-
 Director.effects.slowMotion = () => ({
   t: 0, duration: 2, scale: 0.25,
   start(p) { this.t = 0; this.scale = (p && p.scale) || 0.25; AXIS.Time.setTimeScale(this.scale); },
-  update(dt) { this.t += dt; },
-  end() { AXIS.Time.setTimeScale(1.0); this.t = this.duration; },
-  isDone() { return this.t >= this.duration; },
+  update(dt) { this.t += dt; }, end() { AXIS.Time.setTimeScale(1.0); this.t = this.duration; }, isDone() { return this.t >= this.duration; },
 });
-
 Director.effects.subtitle = () => ({
   t: 0, duration: 2, text: "",
   start(p) { this.t = 0; this.text = (p && p.text) || ""; },
-  update(dt) { this.t += dt; },
-  end() { this.t = this.duration; },
-  isDone() { return this.t >= this.duration; },
+  update(dt) { this.t += dt; }, end() { this.t = this.duration; }, isDone() { return this.t >= this.duration; },
   draw(ctx) {
     const a = this.t < 0.3 ? this.t / 0.3 : (this.duration - this.t < 0.4 ? (this.duration - this.t) / 0.4 : 1);
-    ctx.save();
-    ctx.fillStyle = `rgba(232,230,240,${U.clamp(a, 0, 1)})`;
-    ctx.font = "16px 'SF Mono', monospace";
-    ctx.textAlign = "center";
-    ctx.fillText(this.text, Render.w / 2, Render.h - 70);
-    ctx.restore();
+    ctx.save(); ctx.fillStyle = `rgba(232,230,240,${U.clamp(a, 0, 1)})`; ctx.font = "16px 'SF Mono', monospace"; ctx.textAlign = "center";
+    ctx.fillText(this.text, Render.w / 2, Render.h - 70); ctx.restore();
   },
 });
-
 Director.Registry.register("flash", Director.effects.flash);
 Director.Registry.register("cameraShake", Director.effects.cameraShake);
 Director.Registry.register("slowMotion", Director.effects.slowMotion);
@@ -433,19 +446,14 @@ Director.Registry.register("subtitle", Director.effects.subtitle);
  * Presence —— 在场系统
  * ------------------------------------------------------------------- */
 const Presence = {
-  KEY: "axis.lastSeen",
-  awayDuration: 0,
+  KEY: "axis.lastSeen", awayDuration: 0,
   init() {
     const last = Number(localStorage.getItem(this.KEY)) || 0;
     const now = U.now();
     if (last > 0) this.awayDuration = now - last;
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) {
-        localStorage.setItem(this.KEY, String(U.now()));
-      } else {
-        const t = Number(localStorage.getItem(this.KEY)) || 0;
-        this.awayDuration = U.now() - t;
-      }
+      if (document.hidden) localStorage.setItem(this.KEY, String(U.now()));
+      else { const t = Number(localStorage.getItem(this.KEY)) || 0; this.awayDuration = U.now() - t; }
     });
   },
 };
@@ -455,52 +463,37 @@ const Presence = {
  * ------------------------------------------------------------------- */
 const Loop = {
   last: 0, fps: 0, _frames: 0, _fpsTime: 0,
-  start() {
-    this.last = performance.now();
-    requestAnimationFrame((t) => this._frame(t));
-  },
+  start() { this.last = performance.now(); requestAnimationFrame((t) => this._frame(t)); },
   _frame(now) {
-    const raw = (now - this.last) / 1000;
-    this.last = now;
+    const raw = (now - this.last) / 1000; this.last = now;
     const dt = Math.min(raw, 0.05);
     const scaled = dt * AXIS.Time.timeScale;
 
-    World.update(scaled);
     DimensionManager.current().update(scaled);
     Director.update(dt);
     AXIS.Debug.update(dt);
     this._render();
 
-    this._frames++;
-    this._fpsTime += raw;
-    if (this._fpsTime >= 0.5) {
-      this.fps = Math.round(this._frames / this._fpsTime);
-      this._frames = 0; this._fpsTime = 0;
-    }
+    this._frames++; this._fpsTime += raw;
+    if (this._fpsTime >= 0.5) { this.fps = Math.round(this._frames / this._fpsTime); this._frames = 0; this._fpsTime = 0; }
     requestAnimationFrame((t) => this._frame(t));
   },
   _render() {
     const ctx = Render.ctx;
     let ox = 0, oy = 0;
     Director.active.forEach((f) => { if (f.offset) { const o = f.offset(); ox += o.x; oy += o.y; } });
-
     ctx.save();
     ctx.clearRect(0, 0, Render.w, Render.h);
     ctx.translate(ox, oy);
-
     DimensionManager.current().render(ctx);
-
-    // 字幕
     Director.active.forEach((f) => { if (f.draw) f.draw(ctx); });
-    // 闪白
     Director.active.forEach((f) => { if (f.alpha) { const a = f.alpha(); ctx.fillStyle = `rgba(255,255,255,${a})`; ctx.fillRect(-ox, -oy, Render.w, Render.h); } });
-
     ctx.restore();
   },
 };
 
 /* ---------------------------------------------------------------------
- * Render —— 画布 + 绘制函数
+ * Render —— 画布
  * ------------------------------------------------------------------- */
 const Render = {
   cv: null, ctx: null, w: 0, h: 0,
@@ -513,159 +506,187 @@ const Render = {
   resize() { this.w = this.cv.width = window.innerWidth; this.h = this.cv.height = window.innerHeight; },
 };
 
-function drawSky(ctx, cam) {
-  // 留白：大片空 + 极淡的竖向光柱（计白当黑）
+/* ---- 2D 横版绘制 ---- */
+function drawSky2D(ctx, cam, GROUND) {
   const g = ctx.createLinearGradient(0, 0, 0, Render.h);
-  g.addColorStop(0, "#0b0b10");
-  g.addColorStop(1, "#101018");
-  ctx.fillStyle = g;
-  ctx.fillRect(cam, 0, Render.w, Render.h);
-
-  // 远处一根"轴"（世界尽头的坐标轴，尺度反差）
-  ctx.strokeStyle = "rgba(207,214,255,0.10)";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(World.worldW + 40 - cam, Render.h);
-  ctx.lineTo(World.worldW + 40 - cam, 40);
-  ctx.stroke();
+  g.addColorStop(0, "#0b0b10"); g.addColorStop(1, "#101018");
+  ctx.fillStyle = g; ctx.fillRect(cam, 0, Render.w, Render.h);
+  ctx.strokeStyle = "rgba(207,214,255,0.10)"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(2000 + 40 - cam, Render.h); ctx.lineTo(2000 + 40 - cam, 40); ctx.stroke();
 }
-
-function drawPlatforms(ctx) {
-  ctx.fillStyle = "rgba(207,214,255,0.14)";
-  ctx.strokeStyle = "rgba(207,214,255,0.25)";
-  ctx.lineWidth = 1;
-  World.platforms.forEach((p) => {
-    ctx.fillRect(p.x, p.y, p.w, p.h);
-    ctx.strokeRect(p.x, p.y, p.w, p.h);
+function drawPlatforms2D(ctx, GROUND) {
+  World.c1.platforms.forEach((p) => {
+    const sy = GROUND - p.y;
+    ctx.fillStyle = "rgba(207,214,255,0.14)"; ctx.strokeStyle = "rgba(207,214,255,0.25)"; ctx.lineWidth = 1;
+    ctx.fillRect(p.x, sy, p.w, 6); ctx.strokeRect(p.x, sy, p.w, 6);
   });
 }
-
-function drawBlanks(ctx) {
-  World.blanks.forEach((b) => {
-    const r = b.radius;
-    if (b.reveal > 0.01) {
-      // 显形中的留白：柔和光晕（虚转实）
-      const a = b.reveal;
-      const g = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, r);
-      g.addColorStop(0, `rgba(207,214,255,${0.10 * a})`);
-      g.addColorStop(1, "rgba(207,214,255,0)");
-      ctx.fillStyle = g;
-      ctx.beginPath(); ctx.arc(b.x, b.y, r, 0, Math.PI * 2); ctx.fill();
-    }
-    // 未显形：极淡的虚线圈（暗示"这里有空白"）
-    ctx.strokeStyle = `rgba(207,214,255,${0.08 + 0.12 * b.reveal})`;
-    ctx.setLineDash([4, 6]);
-    ctx.beginPath(); ctx.arc(b.x, b.y, r * 0.7, 0, Math.PI * 2); ctx.stroke();
-    ctx.setLineDash([]);
-  });
-}
-
-function drawMarkers(ctx) {
-  World.markers.forEach((m) => {
-    if (m.hidden && !World._blankRevealed(m.id)) return;   // 藏于空白中，未显形
-    const revealed = m.hidden ? World.blanks.find((b) => b.markerId === m.id).reveal : 1;
+function drawMarkers2D(ctx, GROUND) {
+  World.c1.markers.forEach((m) => {
+    if (m.hidden && !World._blankRevealed(m.id)) return;
+    const revealed = m.hidden ? World.c1.blanks.find((b) => b.markerId === m.id).reveal : 1;
     const alpha = m.read ? 1 : 0.45 * revealed;
-    // 界碑：竖长碑 + 顶部标记
-    const top = m.y - 46;
-    ctx.strokeStyle = `rgba(207,214,255,${alpha})`;
-    ctx.fillStyle = `rgba(207,214,255,${alpha * 0.5})`;
-    ctx.lineWidth = 1.5;
-    ctx.fillRect(m.x - 3, top + 10, 6, 36);
-    ctx.strokeRect(m.x - 3, top + 10, 6, 36);
-    // 碑顶圆点
-    ctx.beginPath(); ctx.arc(m.x, top, 4, 0, Math.PI * 2); ctx.fill();
-    // id
-    ctx.fillStyle = `rgba(232,230,240,${alpha})`;
-    ctx.font = "11px monospace";
-    ctx.textAlign = "center";
-    ctx.fillText(String(m.id), m.x, top - 10);
-    // 已读打勾
-    if (m.read) { ctx.fillText("✓", m.x, top - 22); }
+    const baseY = GROUND - m.y;
+    ctx.strokeStyle = `rgba(207,214,255,${alpha})`; ctx.fillStyle = `rgba(207,214,255,${alpha * 0.5})`; ctx.lineWidth = 1.5;
+    ctx.fillRect(m.x - 3, baseY - 46, 6, 46); ctx.strokeRect(m.x - 3, baseY - 46, 6, 46);
+    ctx.beginPath(); ctx.arc(m.x, baseY - 50, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = `rgba(232,230,240,${alpha})`; ctx.font = "11px monospace"; ctx.textAlign = "center";
+    ctx.fillText(String(m.id), m.x, baseY - 60);
+    if (m.read) ctx.fillText("✓", m.x, baseY - 72);
   });
 }
-
-function drawPlayer(ctx) {
+function drawBlanks2D(ctx, GROUND) {
+  World.c1.blanks.forEach((b) => {
+    const y = GROUND;
+    if (b.reveal > 0.01) {
+      const g = ctx.createRadialGradient(b.x, y, 0, b.x, y, b.radius);
+      g.addColorStop(0, `rgba(207,214,255,${0.10 * b.reveal})`); g.addColorStop(1, "rgba(207,214,255,0)");
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(b.x, y, b.radius, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.strokeStyle = `rgba(207,214,255,${0.08 + 0.12 * b.reveal})`; ctx.setLineDash([4, 6]);
+    ctx.beginPath(); ctx.arc(b.x, y, b.radius * 0.7, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+  });
+}
+function drawPlayer2D(ctx, GROUND) {
   const p = World.player;
-  const x = p.x, y = p.y;         // y 是脚底
-  const h = p.h, w = p.w;
+  const x = p.x, y = GROUND - p.y;   // 屏幕 y = 地面 - 高度
   const breathe = Math.sin(performance.now() / 1000 * 2) * 1.5;
   const swing = Math.sin(p.walkPhase) * 3;
-
-  ctx.save();
-  ctx.translate(x, y);
-
-  // 纸面人：身体（一张竖长的纸）
+  ctx.save(); ctx.translate(x, y);
   ctx.fillStyle = "#e8e6f0";
-  ctx.fillRect(-w / 2 + swing * 0.3, -h + breathe, w, h * 0.6);
-
-  // 头
-  ctx.beginPath();
-  ctx.arc(0, -h + breathe - 4, 6, 0, Math.PI * 2);
-  ctx.fill();
-
-  // 腿（走路交替摆动）
-  const legSwing = Math.sin(p.walkPhase);
+  ctx.fillRect(-p.w / 2 + swing * 0.3, -p.h + breathe, p.w, p.h * 0.6);
+  ctx.beginPath(); ctx.arc(0, -p.h + breathe - 4, 6, 0, Math.PI * 2); ctx.fill();
+  const leg = Math.sin(p.walkPhase);
   ctx.fillStyle = "#cfd6ff";
-  ctx.fillRect(-w / 2 - 1 + legSwing * 2, -h * 0.4, 4, h * 0.4);
-  ctx.fillRect(w / 2 - 3 - legSwing * 2, -h * 0.4, 4, h * 0.4);
-
-  // 面向
+  ctx.fillRect(-p.w / 2 - 1 + leg * 2, -p.h * 0.4, 4, p.h * 0.4);
+  ctx.fillRect(p.w / 2 - 3 - leg * 2, -p.h * 0.4, 4, p.h * 0.4);
   ctx.fillStyle = "rgba(207,214,255,0.8)";
-  ctx.beginPath();
-  ctx.arc(p.facing * 5, -h + breathe - 4, 1.5, 0, Math.PI * 2);
-  ctx.fill();
-
+  ctx.beginPath(); ctx.arc(p.facing * 5, -p.h + breathe - 4, 1.5, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
 }
+function drawHUD2D(ctx) {
+  const c1 = World.c1;
+  ctx.fillStyle = "rgba(232,230,240,0.75)"; ctx.font = "12px monospace"; ctx.textAlign = "left";
+  ctx.fillText(`界碑 ${c1.readCount}/${c1.totalMarkers}`, 16, Render.h - 16);
+  if (c1.cracked) { ctx.fillText("裂缝已出现 —— 世界开始折叠", 16, Render.h - 34); }
+}
 
-function drawHUD(ctx) {
-  ctx.fillStyle = "rgba(232,230,240,0.75)";
-  ctx.font = "12px monospace";
-  ctx.textAlign = "left";
-  ctx.fillText(`界碑 ${World.readCount}/${World.totalMarkers}`, 16, Render.h - 16);
-  if (World.cracked) {
-    ctx.fillStyle = "rgba(232,230,240,0.9)";
-    ctx.fillText("裂缝已出现 —— 世界开始折叠", 16, Render.h - 34);
+/* ---- 2.5D 等距绘制 ---- */
+function drawIsoGround(ctx, cx, cy) {
+  const b = World.bounds;
+  const p1 = iso(cx, cy, b.xMin, 0, b.zMax), p2 = iso(cx, cy, b.xMax, 0, b.zMax),
+        p3 = iso(cx, cy, b.xMax, 0, b.zMin), p4 = iso(cx, cy, b.xMin, 0, b.zMin);
+  ctx.fillStyle = "rgba(207,214,255,0.03)"; ctx.strokeStyle = "rgba(207,214,255,0.12)"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(p1.sx, p1.sy); ctx.lineTo(p2.sx, p2.sy); ctx.lineTo(p3.sx, p3.sy); ctx.lineTo(p4.sx, p4.sy); ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  // 网格
+  for (let x = b.xMin; x <= b.xMax; x += 80) {
+    const a = iso(cx, cy, x, 0, b.zMin), c = iso(cx, cy, x, 0, b.zMax);
+    ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(c.sx, c.sy); ctx.stroke();
   }
+  for (let z = b.zMin; z <= b.zMax; z += 80) {
+    const a = iso(cx, cy, b.xMin, 0, z), c = iso(cx, cy, b.xMax, 0, z);
+    ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(c.sx, c.sy); ctx.stroke();
+  }
+}
+function iso(cx, cy, x, y, z) {
+  return { sx: cx + (x - z) * Math.cos(U.DEG30), sy: cy + (x + z) * Math.sin(U.DEG30) - y };
+}
+function drawPillar(ctx, cx, cy, col) {
+  const hw = col.w / 2, hd = col.d / 2;
+  const top = [
+    iso(cx, cy, col.x - hw, col.h, col.z - hd),
+    iso(cx, cy, col.x + hw, col.h, col.z - hd),
+    iso(cx, cy, col.x + hw, col.h, col.z + hd),
+    iso(cx, cy, col.x - hw, col.h, col.z + hd),
+  ];
+  const bot = [
+    iso(cx, cy, col.x - hw, 0, col.z - hd),
+    iso(cx, cy, col.x + hw, 0, col.z - hd),
+    iso(cx, cy, col.x + hw, 0, col.z + hd),
+    iso(cx, cy, col.x - hw, 0, col.z + hd),
+  ];
+  // 顶面
+  ctx.fillStyle = "rgba(207,214,255,0.20)";
+  ctx.beginPath(); ctx.moveTo(top[0].sx, top[0].sy); top.forEach((t) => ctx.lineTo(t.sx, t.sy)); ctx.closePath(); ctx.fill();
+  // 侧面（两个可见面）
+  ctx.fillStyle = "rgba(207,214,255,0.10)";
+  ctx.beginPath(); ctx.moveTo(top[1].sx, top[1].sy); ctx.lineTo(top[2].sx, top[2].sy); ctx.lineTo(bot[2].sx, bot[2].sy); ctx.lineTo(bot[1].sx, bot[1].sy); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "rgba(207,214,255,0.06)";
+  ctx.beginPath(); ctx.moveTo(top[2].sx, top[2].sy); ctx.lineTo(top[3].sx, top[3].sy); ctx.lineTo(bot[3].sx, bot[3].sy); ctx.lineTo(bot[2].sx, bot[2].sy); ctx.closePath(); ctx.fill();
+  // 轮廓
+  ctx.strokeStyle = "rgba(207,214,255,0.3)"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(top[0].sx, top[0].sy); top.forEach((t) => ctx.lineTo(t.sx, t.sy)); ctx.closePath(); ctx.stroke();
+}
+function drawPlayerIso(ctx, cx, cy) {
+  const p = World.player;
+  const s = iso(cx, cy, p.x, p.y, p.z);
+  const breathe = Math.sin(performance.now() / 1000 * 2) * 1.5;
+  ctx.fillStyle = "#e8e6f0";
+  ctx.beginPath(); ctx.arc(s.sx, s.sy - 20 + breathe, 7, 0, Math.PI * 2); ctx.fill();
+  ctx.fillRect(s.sx - 4, s.sy - 18, 8, 22);
+  // 落地阴影
+  const g = iso(cx, cy, p.x, 0, p.z);
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.beginPath(); ctx.ellipse(g.sx, g.sy, 12, 6, 0, 0, Math.PI * 2); ctx.fill();
+}
+function drawGoal(ctx, cx, cy, goal) {
+  const s = iso(cx, cy, goal.x, 0, goal.z);
+  const pulse = Math.sin(performance.now() / 1000 * 3) * 4;
+  ctx.strokeStyle = "rgba(207,214,255,0.8)"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(s.sx, s.sy - 20, 14 + pulse, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = "rgba(207,214,255,0.7)"; ctx.font = "11px monospace"; ctx.textAlign = "center";
+  ctx.fillText("裂隙", s.sx, s.sy - 44);
+}
+function drawFoldWave(ctx, cx, cy, fold) {
+  // 折叠波：一道沿 z 扫过的光墙
+  const b = World.bounds;
+  const a = iso(cx, cy, b.xMin, 0, fold.z), c = iso(cx, cy, b.xMax, 0, fold.z);
+  const g = ctx.createLinearGradient(a.sx, a.sy, c.sx, c.sy);
+  g.addColorStop(0, "rgba(207,214,255,0)");
+  g.addColorStop(0.5, "rgba(207,214,255,0.5)");
+  g.addColorStop(1, "rgba(207,214,255,0)");
+  ctx.strokeStyle = g; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(c.sx, c.sy); ctx.stroke();
+}
+function drawHUD25D(ctx) {
+  const p = World.player, c2 = World.c2;
+  ctx.fillStyle = "rgba(232,230,240,0.75)"; ctx.font = "12px monospace"; ctx.textAlign = "left";
+  ctx.fillText(`第二章 · 等距 · 躲到柱子后方避开折叠波`, 16, Render.h - 16);
+  const shielded = c2.pillars.some((col) => Math.abs(p.x - col.x) <= col.w / 2 + 6 && p.z <= col.z);
+  ctx.fillStyle = shielded ? "rgba(140,255,180,0.9)" : "rgba(232,230,240,0.75)";
+  ctx.fillText(shielded ? "状态：被遮挡（安全）" : "状态：暴露（会被折叠）", 16, Render.h - 34);
+  if (c2.completed) { ctx.fillStyle = "rgba(207,214,255,0.9)"; ctx.fillText("已抵达裂隙 ✓", 16, Render.h - 52); }
 }
 
 /* ---------------------------------------------------------------------
- * Debug —— 调试面板
+ * Debug
  * ------------------------------------------------------------------- */
 const Debug = {
   el: null,
-  init() {
-    this.el = document.getElementById("debug");
-    this._build();
-    this.refreshModeButtons();
-  },
+  init() { this.el = document.getElementById("debug"); this._build(); this.refreshModeButtons(); },
   _build() {
     this.el.innerHTML = `
-      <h1>降维 · 第一章《平面》</h1>
+      <h1>降维 · 第二章《裂隙》</h1>
       <div class="row">FPS <b id="d-fps">--</b></div>
       <div class="row">模式 <b id="d-mode">--</b></div>
       <div class="row">坐标 <b id="d-pos">--</b></div>
-      <div class="row">界碑 <b id="d-marker">--</b></div>
-      <div class="row">离开 <b id="d-away">--</b> s</div>
       <hr class="sep">
-      <button data-dim="2d">1 · 2D 主模式</button>
-      <button data-dim="iso2.5d">2 · 2.5D 等距</button>
+      <button data-dim="2d">1 · 2D 横版（第一章）</button>
+      <button data-dim="iso2.5d">2 · 2.5D 等距（第二章）</button>
       <button data-dim="3d">3 · 3D</button>
       <button data-dim="slice4d">4 · 四维切片</button>
       <hr class="sep">
       <button data-fx="flash">触发 · 闪白</button>
       <button data-fx="cameraShake">触发 · 震屏</button>
       <button data-fx="slowMotion">触发 · 慢动作</button>
-      <button data-reset>重置关卡</button>
+      <button data-reset>重置</button>
     `;
     this.el.addEventListener("click", (e) => {
-      const b = e.target.closest("button");
-      if (!b) return;
+      const b = e.target.closest("button"); if (!b) return;
       if (b.dataset.dim) AXIS.DimensionManager.switchTo(b.dataset.dim);
-      if (b.dataset.fx) {
-        AXIS.Director.play([{ time: 0, effect: b.dataset.fx, params: {}, duration: b.dataset.fx === "slowMotion" ? 2 : 0.5 }]);
-      }
-      if (b.dataset.reset) { AXIS.World.reset(); AXIS.Director.stopAll(); }
+      if (b.dataset.fx) AXIS.Director.play([{ time: 0, effect: b.dataset.fx, params: {}, duration: b.dataset.fx === "slowMotion" ? 2 : 0.5 }]);
+      if (b.dataset.reset) { AXIS.World.resetAll(); AXIS.Director.stopAll(); }
     });
   },
   refreshModeButtons() {
@@ -674,37 +695,25 @@ const Debug = {
     });
   },
   update() {
+    const p = AXIS.World.player;
     this.el.querySelector("#d-fps").textContent = AXIS.Loop.fps;
     this.el.querySelector("#d-mode").textContent = AXIS.DimensionManager.currentId();
-    const p = AXIS.World.player;
-    this.el.querySelector("#d-pos").textContent = `${Math.round(p.x)}, ${Math.round(p.y)}`;
-    this.el.querySelector("#d-marker").textContent = `${AXIS.World.readCount}/${AXIS.World.totalMarkers}`;
-    this.el.querySelector("#d-away").textContent = Math.round(AXIS.Presence.awayDuration);
+    this.el.querySelector("#d-pos").textContent = `${Math.round(p.x)}, ${Math.round(p.y)}, ${Math.round(p.z)}`;
   },
 };
 
 /* ---------------------------------------------------------------------
  * 装配与启动
  * ------------------------------------------------------------------- */
-AXIS.Input = Input;
-AXIS.Time = Time;
-AXIS.World = World;
-AXIS.DimensionManager = DimensionManager;
-AXIS.Director = Director;
-AXIS.Presence = Presence;
-AXIS.Loop = Loop;
-AXIS.Debug = Debug;
+AXIS.Input = Input; AXIS.Time = Time; AXIS.World = World; AXIS.DimensionManager = DimensionManager;
+AXIS.Director = Director; AXIS.Presence = Presence; AXIS.Loop = Loop; AXIS.Debug = Debug;
 
 DimensionManager.register("2d", Mode2D);
 DimensionManager.register("iso2.5d", ModeIso25D);
 DimensionManager.register("3d", Mode3D);
 DimensionManager.register("slice4d", ModeSlice4D);
 
-Render.init();
-Input.init();
-Presence.init();
-Debug.init();
-World.reset();
+Render.init(); Input.init(); Presence.init(); Debug.init(); World.resetAll();
 DimensionManager.switchTo("2d");
 Loop.start();
 </script>
