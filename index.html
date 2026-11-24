@@ -21,7 +21,7 @@
   #overlay { z-index: 3; pointer-events: none; }
   #debug {
     position: fixed; top: 12px; left: 12px; z-index: 10;
-    min-width: 230px; max-height: 72vh; overflow-y: auto;
+    min-width: 240px; max-height: 72vh; overflow-y: auto;
     padding: 10px 12px;
     background: rgba(10, 10, 16, 0.72); backdrop-filter: blur(6px);
     border: 1px solid rgba(207, 214, 255, 0.18); border-radius: 8px;
@@ -40,7 +40,7 @@
   #debug button:hover { background: rgba(207, 214, 255, 0.18); }
   #debug button.active { background: rgba(207, 214, 255, 0.28); border-color: var(--accent); }
   .hint { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
-    color: var(--dim); font-size: 11px; letter-spacing: 1px; z-index: 9; pointer-events: none; }
+    color: var(--dim); font-size: 11px; letter-spacing: 1px; z-index: 9; pointer-events: none; text-align: center; }
 </style>
 </head>
 <body>
@@ -48,16 +48,15 @@
 <canvas id="stage3d"></canvas>
 <canvas id="overlay"></canvas>
 <div id="debug"></div>
-<div class="hint">2D：←→ 移动 · 空格 跳跃 · ↑↓ 前后 | 等距/3D：方向键移动 · 四维切片：Q/E 切 W | 1-4 切维度 · L 慢动作</div>
+<div class="hint">1 平面 · 2 裂隙 · 3 深度 · 4 切片 · 5 回响 | 方向键/WASD 移动 · 空格跳跃 · Q/E 切 W | L 慢动作</div>
 
 <script>
 "use strict";
 /* =========================================================================
- * 《降维》第五阶段 —— 3D 奇观 + 四维切片
- * 渲染层重构：场景层（#stage / #stage3d）与演出覆盖层（#overlay）分离。
- * Mode3D：Three.js 真 3D 透视（局部奇观），无 WebGL 时降级。
- * ModeSlice4D：手写轴测投影 + W 轴切片切换解谜。
- * URL hash 初始模式：#mode=3d / #mode=slice4d / #mode=iso2.5d / #mode=2d
+ * 《降维》第六阶段 —— 综合演示关卡（六章收束）
+ * 新增：序章 Intro（打开即神启）、第五章 ModeEcho 时间维（轨迹回放）、
+ *       Presence 现实时间回调、Progress 六章进度与章六《降维》最终演出。
+ * URL：#mode=2d|iso2.5d|3d|slice4d|echo（&skip 跳过序章）
  * ========================================================================= */
 
 window.AXIS = {};
@@ -93,6 +92,7 @@ const Input = {
     if (k === "2") AXIS.DimensionManager.switchTo("iso2.5d");
     if (k === "3") AXIS.DimensionManager.switchTo("3d");
     if (k === "4") AXIS.DimensionManager.switchTo("slice4d");
+    if (k === "5") AXIS.DimensionManager.switchTo("echo");
     if (k === "q") this._shiftSlice(-1);
     if (k === "e") this._shiftSlice(1);
   },
@@ -112,8 +112,8 @@ const Input = {
   },
   z() {
     let v = 0;
-    if (this.keys["arrowup"] || this.keys["w"]) v -= 1;   // 前方（z 减小）
-    if (this.keys["arrowdown"] || this.keys["s"]) v += 1; // 后方（z 增大）
+    if (this.keys["arrowup"] || this.keys["w"]) v -= 1;
+    if (this.keys["arrowdown"] || this.keys["s"]) v += 1;
     return v;
   },
   jumpHeld() { return !!(this.keys[" "] || this.keys["j"]); },
@@ -130,14 +130,12 @@ const Time = {
 
 /* ---------------------------------------------------------------------
  * World —— 统一逻辑坐标 (x, y, z)。y = 离地高度。
- * 第一章《平面》c1（横版）；第二章《裂隙》c2（等距/3D 共用）；
- * 第三章《深度》c3（3D 独立进度）；第四章《切片》c4（W 轴切片）。
+ * 章一《平面》c1 · 章二《裂隙》c2 · 章三《深度》c3 · 章四《切片》c4 · 章五《回响》c5
  * ------------------------------------------------------------------- */
 const World = {
   player: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, onGround: false, facing: 1, walkPhase: 0, w: 16, h: 30 },
   GRAVITY: 1500, MOVE_SPEED: 190, JUMP_V: 560,
 
-  // ---- 第一章《平面》（2D 横版）----
   c1: {
     platforms: [
       { x: 400, y: 110, w: 150 },
@@ -160,7 +158,6 @@ const World = {
     readCount: 0, totalMarkers: 7, cracked: false,
   },
 
-  // ---- 第二章《裂隙》（2.5D 等距 / 3D 共用视觉数据）----
   c2: {
     pillars: [
       { x: 150, z: 60,  w: 80, d: 80, h: 110 },
@@ -175,10 +172,8 @@ const World = {
     completed: false,
   },
 
-  // ---- 第三章《深度》（3D 独立进度）----
   c3: { completed: false },
 
-  // ---- 第四章《切片》（W 轴切片解谜）----
   c4: {
     start: { x: 60, z: 300 },
     currentW: 0,
@@ -192,6 +187,13 @@ const World = {
       { x: 320, z: 300, w: 1 },
     ],
     gate: { x: 520, z: 200, w: 2 },
+    completed: false,
+  },
+
+  c5: {
+    start: { x: 60, z: 200 },
+    goal: { x: 520, z: -120 },
+    trail: [],
     completed: false,
   },
 
@@ -210,6 +212,8 @@ const World = {
     this.c2.fold.z = this.c2.fold.max; this.c2.completed = false;
     this.c3.completed = false;
     this.c4.currentW = 0; this.c4.completed = false;
+    this.c5.trail = []; this.c5.completed = false;
+    if (AXIS.Progress) AXIS.Progress.done6 = false;
   },
   _blankRevealed(markerId) {
     const b = this.c1.blanks.find((b) => b.markerId === markerId);
@@ -231,7 +235,6 @@ const DimensionManager = {
     }
     this._currentId = id;
     this.modes[id].enter();
-    // 升维即神启：切维度是一道轻光 + 一声钟鸣
     AXIS.Director.play([
       { time: 0.0, effect: "flash", params: { intensity: 0.12 }, duration: 0.25 },
       { time: 0.0, effect: "chime", params: { freq: 660, vol: 0.10 }, duration: 1.6 },
@@ -243,7 +246,7 @@ const DimensionManager = {
 };
 
 /* ---------------------------------------------------------------------
- * 共享：玩家物理（按当前模式给定移动向量 + 是否需要跳跃）
+ * 共享：玩家物理
  * ------------------------------------------------------------------- */
 function stepPlayerPhysics(dt, moveX, moveZ, doJump, groundY) {
   const p = World.player;
@@ -271,7 +274,7 @@ function stepPlayerPhysics(dt, moveX, moveZ, doJump, groundY) {
   p.z = U.clamp(p.z, World.bounds.zMin, World.bounds.zMax);
 }
 
-/* ----- IDimensionMode：2D 横版（第一章《平面》）----- */
+/* ----- IDimensionMode：2D 横版（章一《平面》）----- */
 const Mode2D = {
   camera: { x: 0 },
   enter() {},
@@ -316,6 +319,7 @@ const Mode2D = {
         { time: 0.4, effect: "cameraZoom", params: { keyframes: [{ t: 0, v: 1 }, { t: 0.5, v: 1.1 }, { t: 1, v: 1 }] }, duration: 1.2 },
         { time: 0.9, effect: "subtitle",   params: { text: "世界第一次感到了痛" }, duration: 3.2 },
         { time: 1.4, effect: "chime",      params: { freq: 392, vol: 0.22 }, duration: 2.8 },
+        { time: 3.4, effect: "subtitle",   params: { text: "按 2 进入第二章《裂隙》" }, duration: 3.0 },
       ]);
     }
   },
@@ -335,7 +339,7 @@ const Mode2D = {
   worldToScreen(x, y, z) { return { sx: x - this.camera.x, sy: (Render.h - 120) - y }; },
 };
 
-/* ----- IDimensionMode：2.5D 等距（第二章《裂隙》）----- */
+/* ----- IDimensionMode：2.5D 等距（章二《裂隙》）----- */
 const ModeIso25D = {
   enter() { if (World.player.y > 0) World.player.y = 0; },
   exit() {},
@@ -379,6 +383,7 @@ const ModeIso25D = {
         { time: 0.3, effect: "particles",  params: { x: s.sx, y: s.sy - 20, count: 50 }, duration: 2.0 },
         { time: 0.6, effect: "subtitle",   params: { text: "深度，是痛的开始。你很快就会想回来。" }, duration: 4.2 },
         { time: 1.6, effect: "chime",      params: { freq: 660, vol: 0.18 }, duration: 2.6 },
+        { time: 4.2, effect: "subtitle",   params: { text: "按 3 进入第三章《深度》" }, duration: 3.0 },
       ]);
     }
   },
@@ -408,16 +413,13 @@ const ModeIso25D = {
   },
 };
 
-/* ----- IDimensionMode：3D（第三章《深度》，Three.js 真 3D 奇观）----- */
+/* ----- IDimensionMode：3D（章三《深度》，Three.js 真 3D 奇观）----- */
 const Mode3D = {
   scene: null, camera: null, renderer: null,
   playerMesh: null, goalMesh: null, waveMesh: null,
   _fallback: false,
   get ready() { return !!(window.THREE && this.renderer); },
-  enter() {
-    if (!window.THREE) { this._fallback = true; return; }
-    this._initThree();
-  },
+  enter() { if (!window.THREE) { this._fallback = true; return; } this._initThree(); },
   exit() {},
   _initThree() {
     if (this.scene) return;
@@ -430,12 +432,10 @@ const Mode3D = {
       this.renderer.setSize(Render.w, Render.h);
       this.renderer.setClearColor(0x0b0b10, 1);
 
-      // 网格地面（坐标宇宙）
       const grid = new T.GridHelper(720, 24, 0x8f96c9, 0x23233a);
       grid.position.set(280, 0, 80);
       this.scene.add(grid);
 
-      // 柱子（线框盒，程序化极简）
       const boxGeo = new T.BoxGeometry(1, 1, 1);
       World.c2.pillars.forEach((col) => {
         const mesh = new T.Mesh(boxGeo, new T.MeshBasicMaterial({ color: 0xcfd6ff, wireframe: true, transparent: true, opacity: 0.5 }));
@@ -444,16 +444,13 @@ const Mode3D = {
         this.scene.add(mesh);
       });
 
-      // 玩家
       this.playerMesh = new T.Mesh(new T.BoxGeometry(12, 24, 12), new T.MeshBasicMaterial({ color: 0xe8e6f0 }));
       this.scene.add(this.playerMesh);
 
-      // 目标（发光线框球）
       this.goalMesh = new T.Mesh(new T.SphereGeometry(12, 16, 16), new T.MeshBasicMaterial({ color: 0xcfd6ff, wireframe: true }));
       this.goalMesh.position.set(World.c2.goal.x, 20, World.c2.goal.z);
       this.scene.add(this.goalMesh);
 
-      // 折叠波（光墙）
       this.waveMesh = new T.Mesh(new T.PlaneGeometry(760, 240), new T.MeshBasicMaterial({ color: 0xcfd6ff, transparent: true, opacity: 0.25, side: T.DoubleSide }));
       this.scene.add(this.waveMesh);
     } catch (e) {
@@ -498,6 +495,7 @@ const Mode3D = {
         { time: 0.3, effect: "particles",  params: { x: Render.w / 2, y: Render.h / 2, count: 50 }, duration: 2.0 },
         { time: 0.6, effect: "subtitle",   params: { text: "你看见了真正的深度。" }, duration: 4.0 },
         { time: 1.6, effect: "chime",      params: { freq: 660, vol: 0.18 }, duration: 2.6 },
+        { time: 4.0, effect: "subtitle",   params: { text: "按 4 进入第四章《切片》" }, duration: 3.0 },
       ]);
     }
   },
@@ -520,7 +518,7 @@ const Mode3D = {
   worldToScreen() { return { sx: Render.w / 2, sy: 240 }; },
 };
 
-/* ----- IDimensionMode：slice4d（第四章《切片》，W 轴切片）----- */
+/* ----- IDimensionMode：slice4d（章四《切片》，W 轴切片）----- */
 const ModeSlice4D = {
   enter() { if (World.player.y > 0) World.player.y = 0; },
   exit() {},
@@ -540,12 +538,12 @@ const ModeSlice4D = {
         { time: 0.3, effect: "particles",  params: { x: Render.w / 2, y: Render.h * 0.4, count: 60 }, duration: 2.2 },
         { time: 0.7, effect: "subtitle",   params: { text: "你看见了一切可能。" }, duration: 3.5 },
         { time: 1.5, effect: "chime",      params: { freq: 784, vol: 0.2 }, duration: 2.8 },
+        { time: 3.5, effect: "subtitle",   params: { text: "按 5 进入第五章《回响》" }, duration: 3.0 },
       ]);
     }
   },
   render(ctx) { drawSlice4D(ctx); },
   project(x, y, z) {
-    // 正交轴测投影（45° 俯视，区别于 2.5D 的 30° 等距）
     const k = 0.72;
     return {
       sx: Render.w / 2 + (x - z) * k,
@@ -554,6 +552,53 @@ const ModeSlice4D = {
     };
   },
   worldToScreen(x, y, z) { return this.project(x, y, z); },
+};
+
+/* ----- IDimensionMode：echo（章五《回响》，时间维·轨迹回放）----- */
+const ModeEcho = {
+  ghost: null,
+  enter() {
+    World.player.x = World.c5.start.x;
+    World.player.z = World.c5.start.z;
+    World.player.y = 0;
+    World.c5.trail = [];
+    this.ghost = null;
+  },
+  exit() {},
+  update(dt) {
+    const p = World.player;
+    stepPlayerPhysics(dt, Input.x(), Input.z(), Input.jumpHeld(), 0);
+    this._updateChapter5(dt);
+  },
+  _updateChapter5(dt) {
+    const p = World.player, c5 = World.c5;
+    // 记录轨迹（保留最近 5 秒）
+    c5.trail.push({ x: p.x, y: p.y, z: p.z, t: U.now() });
+    while (c5.trail.length && U.now() - c5.trail[0].t > 5) c5.trail.shift();
+    // ghost = 3 秒前的位置
+    const target = U.now() - 3;
+    let ghost = c5.trail[0];
+    for (const pt of c5.trail) { if (pt.t <= target) ghost = pt; else break; }
+    this.ghost = ghost;
+
+    if (!c5.completed && Math.abs(p.x - c5.goal.x) < 30 && Math.abs(p.z - c5.goal.z) < 30) {
+      c5.completed = true;
+      const s = this.worldToScreen(c5.goal.x, 0, c5.goal.z);
+      AXIS.Director.play([
+        { time: 0.0, effect: "chime",      params: { freq: 440, vol: 0.3 }, duration: 3.2 },
+        { time: 0.1, effect: "flash",      params: { intensity: 0.45 }, duration: 0.5 },
+        { time: 0.2, effect: "cameraZoom", params: { keyframes: [{ t: 0, v: 1 }, { t: 0.5, v: 0.85 }, { t: 1, v: 1 }] }, duration: 2.4 },
+        { time: 0.3, effect: "particles",  params: { x: s.sx, y: s.sy, count: 50 }, duration: 2.0 },
+        { time: 0.6, effect: "subtitle",   params: { text: "你与过去的自己，在此和解。" }, duration: 4.0 },
+        { time: 1.6, effect: "chime",      params: { freq: 587.33, vol: 0.2 }, duration: 2.8 },
+      ]);
+    }
+  },
+  render(ctx) { drawEcho(ctx, this.ghost); },
+  worldToScreen(x, y, z) {
+    const cx = Render.w / 2, cy = Render.h / 2 - 20;
+    return { sx: cx + (x - z) * Math.cos(U.DEG30), sy: cy + (x + z) * Math.sin(U.DEG30) - y };
+  },
 };
 
 /* ---------------------------------------------------------------------
@@ -810,7 +855,7 @@ Director.Registry.register("rumble", Director.effects.rumble);
 Director.Registry.register("chime", Director.effects.chime);
 
 /* ---------------------------------------------------------------------
- * Presence —— 在场系统
+ * Presence —— 在场系统（现实时间回调）
  * ------------------------------------------------------------------- */
 const Presence = {
   KEY: "axis.lastSeen", awayDuration: 0,
@@ -820,8 +865,102 @@ const Presence = {
     if (last > 0) this.awayDuration = now - last;
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) localStorage.setItem(this.KEY, String(U.now()));
-      else { const t = Number(localStorage.getItem(this.KEY)) || 0; this.awayDuration = U.now() - t; }
+      else { const t = Number(localStorage.getItem(this.KEY)) || 0; this.awayDuration = U.now() - t; if (this.awayDuration > 30) this.checkReturn(); }
     });
+  },
+  checkReturn() {
+    if (this.awayDuration <= 30) { this.awayDuration = 0; return; }
+    const s = Math.round(this.awayDuration);
+    const txt = s < 3600 ? `${Math.floor(s / 60)} 分 ${s % 60} 秒` : `${Math.floor(s / 3600)} 小时 ${Math.floor((s % 3600) / 60)} 分`;
+    AXIS.Director.play([
+      { time: 0.0, effect: "fade",     params: { from: 0.55, to: 0 }, duration: 1.6 },
+      { time: 0.2, effect: "subtitle", params: { text: `你离开了 ${txt}。世界又淡了一分。` }, duration: 4.5 },
+      { time: 0.3, effect: "rumble",   params: { freq: 26, vol: 0.22 }, duration: 2.5 },
+    ]);
+    this.awayDuration = 0;
+  },
+};
+
+/* ---------------------------------------------------------------------
+ * Intro —— 序章（打开即神启，约 10 秒，可跳过）
+ * ------------------------------------------------------------------- */
+const Intro = {
+  active: true,
+  t: 0,
+  duration: 10.5,
+  start() {
+    this.active = true;
+    this.t = 0;
+    AXIS.Director.play([
+      { time: 0.0, effect: "rumble",   params: { freq: 30, vol: 0.14 }, duration: 3.5 },
+      { time: 2.2, effect: "subtitle", params: { text: "你在场，世界就显现" }, duration: 3.0 },
+      { time: 5.0, effect: "subtitle", params: { text: "你离开，世界就隐没" }, duration: 3.0 },
+      { time: 8.0, effect: "chime",    params: { freq: 523.25, vol: 0.3 }, duration: 3.0 },
+      { time: 8.3, effect: "flash",    params: { intensity: 0.55 }, duration: 0.6 },
+    ]);
+  },
+  update(dt) {
+    if (!this.active) return;
+    this.t += dt;
+    const skip = (Input.x() !== 0 || Input.z() !== 0 || Input.jumpHeld());
+    if ((skip && this.t > 1.2) || this.t >= this.duration) this.end();
+  },
+  end() {
+    if (!this.active) return;
+    this.active = false;
+    AXIS.Director.stopAll();
+    AXIS.Presence.checkReturn();
+  },
+  render(ctx) {
+    const w = Render.w, h = Render.h;
+    const breathe = Math.sin(this.t * 2) * 0.5 + 0.5;
+    const r = 24 + breathe * 60 + this.t * 5;
+    const alpha = Math.min(1, this.t / 1.5) * 0.6;
+    const g = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, r);
+    g.addColorStop(0, `rgba(207,214,255,${alpha})`);
+    g.addColorStop(1, "rgba(207,214,255,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(w / 2, h / 2, r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = `rgba(232,230,240,${alpha})`;
+    ctx.beginPath(); ctx.arc(w / 2, h / 2, 3 + breathe * 2, 0, Math.PI * 2); ctx.fill();
+  },
+};
+
+/* ---------------------------------------------------------------------
+ * Progress —— 六章进度 + 章六《降维》最终演出
+ * ------------------------------------------------------------------- */
+const Progress = {
+  done6: false,
+  chapters() {
+    return [
+      { id: "一", done: World.c1.cracked },
+      { id: "二", done: World.c2.completed },
+      { id: "三", done: World.c3.completed },
+      { id: "四", done: World.c4.completed },
+      { id: "五", done: World.c5.completed },
+    ];
+  },
+  allDone() { return this.chapters().every((c) => c.done); },
+  update() {
+    if (!this.done6 && this.allDone()) {
+      this.done6 = true;
+      this.playFinale();
+    }
+  },
+  playFinale() {
+    const w = Render.w, h = Render.h;
+    AXIS.Director.play([
+      { time: 0.0, effect: "fade",      params: { from: 0, to: 1 }, duration: 1.2 },
+      { time: 1.2, effect: "subtitle",  params: { text: "降维 · 你在场，世界就显现" }, duration: 3.0 },
+      { time: 1.2, effect: "chime",     params: { freq: 392, vol: 0.3 }, duration: 3.0 },
+      { time: 3.4, effect: "subtitle",  params: { text: "你离开，世界就隐没" }, duration: 3.0 },
+      { time: 3.4, effect: "chime",     params: { freq: 523.25, vol: 0.3 }, duration: 3.0 },
+      { time: 5.8, effect: "particles", params: { x: w / 2, y: h / 2, count: 120 }, duration: 2.8 },
+      { time: 6.2, effect: "subtitle",  params: { text: "你不是它的神，你是它的一体" }, duration: 4.0 },
+      { time: 8.6, effect: "fade",      params: { from: 0, to: 0.9 }, duration: 1.6 },
+      { time: 10.2, effect: "subtitle", params: { text: "—— 记得回来看它。" }, duration: 4.5 },
+      { time: 10.2, effect: "chime",    params: { freq: 392, vol: 0.22 }, duration: 4.0 },
+    ]);
   },
 };
 
@@ -836,7 +975,12 @@ const Loop = {
     const dt = Math.min(raw, 0.05);
     const scaled = dt * AXIS.Time.timeScale;
 
-    DimensionManager.current().update(scaled);
+    if (Intro.active) {
+      Intro.update(dt);
+    } else {
+      DimensionManager.current().update(scaled);
+      Progress.update();
+    }
     Director.update(dt);
     AXIS.Debug.update(dt);
     this._render();
@@ -850,8 +994,14 @@ const Loop = {
     Render.shake.x = 0; Render.shake.y = 0;
     Director.active.forEach((f) => { if (f.offset) { const o = f.offset(); Render.shake.x += o.x; Render.shake.y += o.y; } });
 
-    // ---- 场景层 ----
-    if (mode.id === "3d" && mode.ready) {
+    if (Intro.active) {
+      Render.glCv.style.display = "none";
+      const ctx = Render.ctx;
+      ctx.save();
+      ctx.clearRect(0, 0, Render.w, Render.h);
+      Intro.render(ctx);
+      ctx.restore();
+    } else if (mode.id === "3d" && mode.ready) {
       Render.glCv.style.display = "block";
       mode.render();
     } else {
@@ -866,7 +1016,6 @@ const Loop = {
       ctx.restore();
     }
 
-    // ---- 演出覆盖层（字幕/粒子/冲击波/闪白/转场，始终顶层，不受震屏与缩放影响）----
     const octx = Render.overlayCtx;
     octx.clearRect(0, 0, Render.w, Render.h);
     Director.active.forEach((f) => { if (f.draw) f.draw(octx); });
@@ -885,9 +1034,7 @@ const Loop = {
  * Render —— 画布（三层）
  * ------------------------------------------------------------------- */
 const Render = {
-  cv: null, ctx: null,       // #stage   —— 2D/2.5D/4D 场景
-  glCv: null,                // #stage3d —— 3D 场景（WebGL）
-  overlayCv: null, overlayCtx: null, // #overlay —— 演出覆盖层
+  cv: null, ctx: null, glCv: null, overlayCv: null, overlayCtx: null,
   w: 0, h: 0, zoom: 1, shake: { x: 0, y: 0 },
   init() {
     this.cv = document.getElementById("stage");
@@ -1065,7 +1212,6 @@ function drawSlice4D(ctx) {
 
   ctx.fillStyle = "#0b0b10"; ctx.fillRect(0, 0, Render.w, Render.h);
 
-  // 地面网格
   ctx.strokeStyle = "rgba(207,214,255,0.06)"; ctx.lineWidth = 1;
   for (let x = 0; x <= 560; x += 80) {
     const a = proj(x, 0, 0), b = proj(x, 0, 360);
@@ -1076,7 +1222,6 @@ function drawSlice4D(ctx) {
     if (a && b) { ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke(); }
   }
 
-  // 物体（节点/门/玩家）按 depth 排序
   const items = [];
   c4.nodes.forEach((n) => items.push({ type: "node", x: n.x, z: n.z, w: n.w, depth: n.x + n.z }));
   items.push({ type: "gate", x: c4.gate.x, z: c4.gate.z, w: c4.gate.w, depth: c4.gate.x + c4.gate.z });
@@ -1137,6 +1282,55 @@ function drawSliceHUD(ctx) {
   if (c4.completed) { ctx.fillStyle = "rgba(207,214,255,0.9)"; ctx.fillText("已见全知 ✓", 16, Render.h - 52); }
 }
 
+/* ---- 时间维《回响》绘制 ---- */
+function drawEcho(ctx, ghost) {
+  const c5 = World.c5;
+  const p = World.player;
+  const cx = Render.w / 2, cy = Render.h / 2 - 20;
+
+  drawIsoGround(ctx, cx, cy);
+
+  // 轨迹线（越旧越淡）
+  if (c5.trail.length > 1) {
+    for (let i = 1; i < c5.trail.length; i++) {
+      const a = iso(cx, cy, c5.trail[i - 1].x, c5.trail[i - 1].y, c5.trail[i - 1].z);
+      const b = iso(cx, cy, c5.trail[i].x, c5.trail[i].y, c5.trail[i].z);
+      const age = 1 - (U.now() - c5.trail[i].t) / 5;
+      ctx.strokeStyle = `rgba(207,214,255,${age * 0.4})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+    }
+  }
+
+  // 回响之门
+  const g = iso(cx, cy, c5.goal.x, 0, c5.goal.z);
+  const pulse = Math.sin(performance.now() / 1000 * 3) * 4;
+  ctx.strokeStyle = "rgba(207,214,255,0.85)"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(g.sx, g.sy - 20, 14 + pulse, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = "rgba(207,214,255,0.75)"; ctx.font = "11px monospace"; ctx.textAlign = "center";
+  ctx.fillText("回响之门", g.sx, g.sy - 44);
+
+  // ghost（过去的自己，3 秒前）
+  if (ghost) {
+    const s = iso(cx, cy, ghost.x, ghost.y, ghost.z);
+    ctx.fillStyle = "rgba(207,214,255,0.4)";
+    ctx.beginPath(); ctx.arc(s.sx, s.sy - 18, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.fillRect(s.sx - 3, s.sy - 16, 6, 16);
+  }
+
+  // 玩家
+  drawPlayerIso(ctx, cx, cy);
+
+  drawEchoHUD(ctx);
+}
+function drawEchoHUD(ctx) {
+  const c5 = World.c5;
+  ctx.fillStyle = "rgba(232,230,240,0.75)"; ctx.font = "12px monospace"; ctx.textAlign = "left";
+  ctx.fillText(`第五章 · 回响 · 过去的自己与你同行`, 16, Render.h - 16);
+  ctx.fillText(`目标：抵达回响之门`, 16, Render.h - 34);
+  if (c5.completed) { ctx.fillStyle = "rgba(207,214,255,0.9)"; ctx.fillText("已与自我和解 ✓", 16, Render.h - 52); }
+}
+
 /* ---------------------------------------------------------------------
  * Debug
  * ------------------------------------------------------------------- */
@@ -1145,15 +1339,17 @@ const Debug = {
   init() { this.el = document.getElementById("debug"); this._build(); this.refreshModeButtons(); },
   _build() {
     this.el.innerHTML = `
-      <h1>降维 · 四维切片</h1>
+      <h1>降维 · 六章</h1>
       <div class="row">FPS <b id="d-fps">--</b></div>
       <div class="row">模式 <b id="d-mode">--</b></div>
       <div class="row">坐标 <b id="d-pos">--</b></div>
+      <div class="row">章节 <b id="d-progress">--</b></div>
       <hr class="sep">
-      <button data-dim="2d">1 · 2D 横版（第一章）</button>
-      <button data-dim="iso2.5d">2 · 2.5D 等距（第二章）</button>
-      <button data-dim="3d">3 · 3D 奇观（第三章）</button>
-      <button data-dim="slice4d">4 · 四维切片（第四章）</button>
+      <button data-dim="2d">1 · 平面（第一章）</button>
+      <button data-dim="iso2.5d">2 · 裂隙（第二章）</button>
+      <button data-dim="3d">3 · 深度（第三章）</button>
+      <button data-dim="slice4d">4 · 切片（第四章）</button>
+      <button data-dim="echo">5 · 回响（第五章）</button>
       <hr class="sep">
       <button data-fx="flash">演出 · 闪白</button>
       <button data-fx="cameraShake">演出 · 震屏</button>
@@ -1201,6 +1397,8 @@ const Debug = {
     this.el.querySelector("#d-fps").textContent = AXIS.Loop.fps;
     this.el.querySelector("#d-mode").textContent = AXIS.DimensionManager.currentId();
     this.el.querySelector("#d-pos").textContent = `${Math.round(p.x)}, ${Math.round(p.y)}, ${Math.round(p.z)}`;
+    const prog = AXIS.Progress.chapters().map((c) => (c.done ? c.id : "·")).join(" ");
+    this.el.querySelector("#d-progress").textContent = prog + (AXIS.Progress.done6 ? "  六" : "");
   },
 };
 
@@ -1208,16 +1406,20 @@ const Debug = {
  * 装配与启动
  * ------------------------------------------------------------------- */
 AXIS.Input = Input; AXIS.Time = Time; AXIS.World = World; AXIS.DimensionManager = DimensionManager;
-AXIS.Director = Director; AXIS.Audio = Audio; AXIS.Presence = Presence; AXIS.Loop = Loop; AXIS.Debug = Debug;
+AXIS.Director = Director; AXIS.Audio = Audio; AXIS.Presence = Presence; AXIS.Loop = Loop;
+AXIS.Debug = Debug; AXIS.Intro = Intro; AXIS.Progress = Progress;
 
 DimensionManager.register("2d", Mode2D);
 DimensionManager.register("iso2.5d", ModeIso25D);
 DimensionManager.register("3d", Mode3D);
 DimensionManager.register("slice4d", ModeSlice4D);
+DimensionManager.register("echo", ModeEcho);
 
 Render.init(); Input.init(); Presence.init(); Debug.init(); World.resetAll();
 const initialMode = ((location.hash || "").match(/mode=(\w+)/) || [])[1];
 DimensionManager.switchTo(initialMode && DimensionManager.modes[initialMode] ? initialMode : "2d");
+const skipIntro = /skip/.test(location.hash || "");
+if (!skipIntro) Intro.start(); else Intro.active = false;
 Loop.start();
 </script>
 </body>
