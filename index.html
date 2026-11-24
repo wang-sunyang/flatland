@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>降维 · 第一章《平面》</title>
+<style>
+  :root {
+    --bg: #0b0b10;
+    --ink: #e8e6f0;
+    --dim: rgba(232, 230, 240, 0.55);
+    --accent: #cfd6ff;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
+  body { font-family: "SF Mono", "PingFang SC", monospace; color: var(--ink); }
+  #stage { display: block; width: 100%; height: 100%; background: var(--bg); cursor: crosshair; }
+  #debug {
+    position: fixed; top: 12px; left: 12px; z-index: 10;
+    min-width: 220px; padding: 10px 12px;
+    background: rgba(10, 10, 16, 0.72); backdrop-filter: blur(6px);
+    border: 1px solid rgba(207, 214, 255, 0.18); border-radius: 8px;
+    font-size: 12px; line-height: 1.7; user-select: none;
+  }
+  #debug h1 { font-size: 12px; font-weight: 600; letter-spacing: 2px; color: var(--accent); margin-bottom: 4px; }
+  #debug .row { color: var(--dim); }
+  #debug .row b { color: var(--ink); font-weight: 600; }
+  #debug .sep { border: none; border-top: 1px solid rgba(207,214,255,0.15); margin: 6px 0; }
+  #debug button {
+    display: block; width: 100%; margin: 3px 0; padding: 4px 6px;
+    background: rgba(207, 214, 255, 0.08); color: var(--ink);
+    border: 1px solid rgba(207, 214, 255, 0.2); border-radius: 4px;
+    font-size: 11px; cursor: pointer; text-align: left; font-family: inherit;
+  }
+  #debug button:hover { background: rgba(207, 214, 255, 0.18); }
+  #debug button.active { background: rgba(207, 214, 255, 0.28); border-color: var(--accent); }
+  .hint { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
+    color: var(--dim); font-size: 11px; letter-spacing: 1px; z-index: 9; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="debug"></div>
+<div class="hint">← → / A D 移动 · 空格 / ↑ 跳跃 · 数字键 1-4 切换维度 · L 慢动作</div>
+
+<script>
+"use strict";
+/* =========================================================================
+ * 《降维》第二阶段 —— 第一章《平面》：2D 主模式完整版
+ * 玩法：横版移动 + 跳跃 + 界碑读取 + 留白显形 + 裂缝事件
+ * 架构不变：Loop / Time / Input / Director / DimensionManager / Presence / Debug
+ * ========================================================================= */
+
+window.AXIS = {};
+
+/* ---------------------------------------------------------------------
+ * 工具
+ * ------------------------------------------------------------------- */
+const U = {
+  clamp: (v, a, b) => (v < a ? a : v > b ? b : v),
+  lerp: (a, b, t) => a + (b - a) * t,
+  now: () => performance.now() / 1000,
+  DEG30: Math.PI / 6,
+  aabb: (ax, ay, aw, ah, bx, by, bw, bh) => ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by,
+};
+
+/* ---------------------------------------------------------------------
+ * Input
+ * ------------------------------------------------------------------- */
+const Input = {
+  keys: {},
+  init() {
+    window.addEventListener("keydown", (e) => {
+      this.keys[e.key.toLowerCase()] = true;
+      this._handleKey(e.key.toLowerCase());
+    });
+    window.addEventListener("keyup", (e) => { this.keys[e.key.toLowerCase()] = false; });
+  },
+  _handleKey(k) {
+    if (k === "l") AXIS.Time.toggleSlowMotion();
+    if (k === "1") AXIS.DimensionManager.switchTo("2d");
+    if (k === "2") AXIS.DimensionManager.switchTo("iso2.5d");
+    if (k === "3") AXIS.DimensionManager.switchTo("3d");
+    if (k === "4") AXIS.DimensionManager.switchTo("slice4d");
+  },
+  axisX() {
+    let x = 0;
+    if (this.keys["arrowleft"] || this.keys["a"]) x -= 1;
+    if (this.keys["arrowright"] || this.keys["d"]) x += 1;
+    return x;
+  },
+  jumpHeld() { return !!(this.keys[" "] || this.keys["arrowup"] || this.keys["w"]); },
+};
+
+/* ---------------------------------------------------------------------
+ * Time —— 时间系统（时间维 T 骨架）
+ * ------------------------------------------------------------------- */
+const Time = {
+  timeScale: 1.0,
+  setTimeScale(s) { this.timeScale = U.clamp(s, 0.05, 1.0); },
+  toggleSlowMotion() { this.timeScale = this.timeScale < 1 ? 1.0 : 0.25; },
+};
+
+/* ---------------------------------------------------------------------
+ * World —— 第一章《平面》关卡数据（纯数据 + 物理）
+ * 铁律：数据与渲染解耦
+ * ------------------------------------------------------------------- */
+const World = {
+  // 玩家（x 中心，y 脚底）
+  player: { x: 100, y: 0, vx: 0, vy: 0, w: 16, h: 30, onGround: false, facing: 1, walkPhase: 0 },
+  GRAVITY: 1600,
+  MOVE_SPEED: 230,
+  JUMP_V: -560,
+
+  // 平台（地面 + 悬浮平台）
+  platforms: [
+    { x: -200, y: 440, w: 2400, h: 300 },   // 地面
+    { x: 400,  y: 340, w: 140, h: 16 },     // 平台 1
+    { x: 900,  y: 280, w: 160, h: 16 },     // 平台 2
+    { x: 1400, y: 330, w: 140, h: 16 },     // 平台 3
+  ],
+
+  // 界碑（id 1~7）。hidden 的界碑藏在空白区，需凝视显形
+  markers: [
+    { id: 1, x: 180,  y: 440, hidden: false, read: false },
+    { id: 2, x: 520,  y: 440, hidden: false, read: false },
+    { id: 3, x: 470,  y: 340, hidden: false, read: false },
+    { id: 4, x: 980,  y: 280, hidden: false, read: false },
+    { id: 5, x: 1250, y: 440, hidden: true,  read: false },
+    { id: 6, x: 1500, y: 330, hidden: false, read: false },
+    { id: 7, x: 1800, y: 440, hidden: true,  read: false },
+  ],
+
+  // 留白区（虚：未被看见的维度）。凝视（靠近）后显形，显现隐藏界碑
+  blanks: [
+    { x: 1250, y: 440, radius: 130, reveal: 0, markerId: 5 },
+    { x: 1800, y: 440, radius: 150, reveal: 0, markerId: 7 },
+  ],
+
+  // 摄像机
+  camera: { x: 0 },
+  worldW: 2000,
+
+  // 进度
+  readCount: 0,
+  totalMarkers: 7,
+  cracked: false,
+
+  reset() {
+    this.player.x = 100; this.player.y = 0; this.player.vx = 0; this.player.vy = 0;
+    this.markers.forEach((m) => { m.read = false; });
+    this.blanks.forEach((b) => { b.reveal = 0; });
+    this.readCount = 0; this.cracked = false;
+    this.camera.x = 0;
+  },
+
+  update(dt) {
+    const p = this.player;
+    const dir = Input.axisX();
+
+    // 水平
+    p.vx = dir * this.MOVE_SPEED;
+    p.x += p.vx * dt;
+    if (p.vx !== 0) p.facing = p.vx > 0 ? 1 : -1;
+    if (dir !== 0) p.walkPhase += dt * 10;
+
+    // 垂直（重力）
+    p.vy += this.GRAVITY * dt;
+    p.y += p.vy * dt;
+    p.onGround = false;
+
+    // 平台碰撞（从上方落地）
+    for (const plat of this.platforms) {
+      if (p.vy >= 0 &&
+          p.x + p.w / 2 > plat.x && p.x - p.w / 2 < plat.x + plat.w &&
+          p.y >= plat.y && p.y - p.vy * dt <= plat.y) {
+        p.y = plat.y;
+        p.vy = 0;
+        p.onGround = true;
+      }
+    }
+
+    // 跳跃
+    if (Input.jumpHeld() && p.onGround) {
+      p.vy = this.JUMP_V;
+      p.onGround = false;
+    }
+
+    // 世界边界 clamp
+    p.x = U.clamp(p.x, 20, this.worldW - 20);
+
+    // 界碑读取（靠近自动读取）
+    for (const m of this.markers) {
+      if (m.read) continue;
+      if (!m.hidden || this._blankRevealed(m.id)) {
+        const dx = p.x - m.x, dy = (p.y - 30) - m.y;   // 界碑约在脚底上方
+        if (Math.hypot(dx, dy) < 40) {
+          m.read = true;
+          this.readCount++;
+          AXIS.Director.play([{ time: 0, effect: "subtitle", params: { text: `界碑 ${m.id}/${this.totalMarkers} · 世界的边界又短了一尺` }, duration: 2.2 }]);
+        }
+      }
+    }
+
+    // 留白显形（凝视：靠近则 reveal 上升）
+    for (const b of this.blanks) {
+      const dx = p.x - b.x, dy = p.y - b.y;
+      const d = Math.hypot(dx, dy);
+      const target = d < b.radius ? 1 : 0;
+      b.reveal += (target - b.reveal) * Math.min(1, dt * 2.5);
+      b.reveal = U.clamp(b.reveal, 0, 1);
+    }
+
+    // 裂缝事件：读完所有界碑，触发第一次折叠
+    if (!this.cracked && this.readCount >= this.totalMarkers) {
+      this.cracked = true;
+      AXIS.Director.play([
+        { time: 0.0, effect: "flash",       params: { intensity: 0.85 }, duration: 0.3 },
+        { time: 0.1, effect: "cameraShake", params: { amplitude: 14 }, duration: 0.7 },
+        { time: 0.4, effect: "subtitle",    params: { text: "世界第一次感到了痛" }, duration: 3.0 },
+      ]);
+    }
+
+    // 摄像机跟随
+    const targetCam = U.clamp(p.x - Render.w * 0.4, 0, this.worldW - Render.w);
+    this.camera.x += (targetCam - this.camera.x) * Math.min(1, dt * 6);
+  },
+
+  _blankRevealed(markerId) {
+    const b = this.blanks.find((b) => b.markerId === markerId);
+    return b ? b.reveal >= 0.999 : true;
+  },
+};
+
+/* ---------------------------------------------------------------------
+ * DimensionManager —— 维度模式管理器
+ * ------------------------------------------------------------------- */
+const DimensionManager = {
+  modes: {},
+  _currentId: "2d",
+  register(id, mode) { this.modes[id] = mode; },
+  switchTo(id) {
+    if (!this.modes[id]) return;
+    if (this._currentId && this.modes[this._currentId] !== this.modes[id]) {
+      this.modes[this._currentId].exit();
+    }
+    this._currentId = id;
+    this.modes[id].enter();
+    AXIS.Director.play([{ time: 0, effect: "flash", params: { intensity: 0.15 }, duration: 0.25 }]);
+    AXIS.Debug.refreshModeButtons();
+  },
+  current() { return this.modes[this._currentId]; },
+  currentId() { return this._currentId; },
+};
+
+/* ----- IDimensionMode：2D 横版主模式 ----- */
+const Mode2D = {
+  enter() {},
+  exit() {},
+  update() {},
+  render(ctx) {
+    const cam = AXIS.World.camera.x;
+    ctx.save();
+    ctx.translate(-cam, 0);
+
+    drawSky(ctx, cam);
+    drawPlatforms(ctx);
+    drawBlanks(ctx);
+    drawMarkers(ctx);
+    drawPlayer(ctx);
+
+    ctx.restore();
+
+    // 提示文字（屏幕空间）
+    drawHUD(ctx);
+  },
+  worldToScreen(x, y, z) { return { sx: x - AXIS.World.camera.x, sy: y }; },
+};
+
+/* ----- IDimensionMode：2.5D 等距（占位，用逻辑坐标投影）----- */
+const ModeIso25D = {
+  enter() {},
+  exit() {},
+  update() {},
+  render(ctx) {
+    ctx.fillStyle = "rgba(207,214,255,0.35)";
+    ctx.font = "14px monospace";
+    ctx.fillText("2.5D 等距（占位）· 逻辑坐标投影", 40, 60);
+    World.platforms.forEach((plat) => {
+      const p = this.worldToScreen(plat.x, plat.y, 0);
+      ctx.fillStyle = "rgba(207,214,255,0.12)";
+      ctx.fillRect(p.sx, p.sy, plat.w * 0.7, 10);
+    });
+    World.markers.forEach((m) => {
+      if (m.hidden && !World._blankRevealed(m.id)) return;
+      const p = this.worldToScreen(m.x, m.y - 20, 0);
+      ctx.fillStyle = m.read ? "#e8e6f0" : "rgba(207,214,255,0.5)";
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, 5, 0, Math.PI * 2); ctx.fill();
+    });
+    const pp = this.worldToScreen(World.player.x, World.player.y - 15, 0);
+    ctx.fillStyle = "#e8e6f0";
+    ctx.fillRect(pp.sx - 8, pp.sy - 15, 16, 15);
+  },
+  worldToScreen(x, y, z) {
+    const cx = Render.w / 2, cy = 300;
+    return { sx: cx + (x - z) * Math.cos(U.DEG30), sy: cy + (x + z) * Math.sin(U.DEG30) - y };
+  },
+};
+
+/* ----- IDimensionMode：3D（占位）----- */
+const Mode3D = {
+  enter() {}, exit() {}, update() {},
+  render(ctx) {
+    ctx.fillStyle = "rgba(207,214,255,0.35)";
+    ctx.font = "14px monospace";
+    ctx.fillText("3D 模式（占位）· 正式版接 Three.js", 40, 80);
+    const cx = Render.w / 2, cy = 240, s = 60;
+    ctx.strokeStyle = "rgba(207,214,255,0.5)";
+    ctx.strokeRect(cx - s, cy - s, s * 2, s * 2);
+    ctx.beginPath();
+    ctx.moveTo(cx - s, cy - s); ctx.lineTo(cx - s + 40, cy - s - 40);
+    ctx.moveTo(cx + s, cy - s); ctx.lineTo(cx + s + 40, cy - s - 40);
+    ctx.moveTo(cx - s, cy + s); ctx.lineTo(cx - s + 40, cy + s - 40);
+    ctx.moveTo(cx + s, cy + s); ctx.lineTo(cx + s + 40, cy + s - 40);
+    ctx.stroke();
+    ctx.strokeRect(cx - s + 40, cy - s - 40, s * 2, s * 2);
+  },
+  worldToScreen() { return { sx: Render.w / 2, sy: 240 }; },
+};
+
+/* ----- IDimensionMode：slice4d（占位）----- */
+const ModeSlice4D = {
+  enter() {}, exit() {}, update() {},
+  render(ctx) {
+    ctx.fillStyle = "rgba(207,214,255,0.35)";
+    ctx.font = "14px monospace";
+    ctx.fillText("四维切片模式（占位）· W 轴切片演示", 40, 80);
+    const cx = Render.w / 2, cy = 240;
+    for (let i = 0; i < 5; i++) {
+      ctx.strokeStyle = `rgba(207,214,255,${0.7 - i * 0.12})`;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 30 + i * 28, 30 + i * 28, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  },
+  worldToScreen() { return { sx: Render.w / 2, sy: 240 }; },
+};
+
+/* ---------------------------------------------------------------------
+ * Director —— 演出导演系统
+ * ------------------------------------------------------------------- */
+const Director = {
+  active: [],
+  play(timeline) {
+    timeline.forEach((entry) => {
+      const fx = Director.Registry.create(entry.effect, entry.params);
+      fx.duration = entry.duration || 0.5;
+      fx.start(entry.params);
+      this.active.push(fx);
+    });
+  },
+  stopAll() { this.active.forEach((f) => f.end()); this.active = []; },
+  update(dt) {
+    this.active.forEach((f) => f.update(dt));
+    this.active = this.active.filter((f) => !f.isDone());
+  },
+};
+
+Director.Registry = {
+  factories: {},
+  register(name, factory) { this.factories[name] = factory; },
+  create(name, params) {
+    const f = this.factories[name];
+    if (!f) throw new Error("未注册的效果: " + name);
+    return f();
+  },
+};
+
+Director.effects = {};
+
+Director.effects.flash = () => ({
+  t: 0, duration: 0.3, intensity: 1,
+  start(p) { this.t = 0; this.intensity = (p && p.intensity) || 1; },
+  update(dt) { this.t += dt; },
+  end() { this.t = this.duration; },
+  isDone() { return this.t >= this.duration; },
+  alpha() { return (1 - this.t / this.duration) * this.intensity; },
+});
+
+Director.effects.cameraShake = () => ({
+  t: 0, duration: 0.5, amp: 8,
+  start(p) { this.t = 0; this.amp = (p && p.amplitude) || 8; },
+  update(dt) { this.t += dt; },
+  end() { this.t = this.duration; },
+  isDone() { return this.t >= this.duration; },
+  offset() {
+    const k = 1 - this.t / this.duration;
+    return { x: (Math.random() * 2 - 1) * this.amp * k, y: (Math.random() * 2 - 1) * this.amp * k };
+  },
+});
+
+Director.effects.slowMotion = () => ({
+  t: 0, duration: 2, scale: 0.25,
+  start(p) { this.t = 0; this.scale = (p && p.scale) || 0.25; AXIS.Time.setTimeScale(this.scale); },
+  update(dt) { this.t += dt; },
+  end() { AXIS.Time.setTimeScale(1.0); this.t = this.duration; },
+  isDone() { return this.t >= this.duration; },
+});
+
+Director.effects.subtitle = () => ({
+  t: 0, duration: 2, text: "",
+  start(p) { this.t = 0; this.text = (p && p.text) || ""; },
+  update(dt) { this.t += dt; },
+  end() { this.t = this.duration; },
+  isDone() { return this.t >= this.duration; },
+  draw(ctx) {
+    const a = this.t < 0.3 ? this.t / 0.3 : (this.duration - this.t < 0.4 ? (this.duration - this.t) / 0.4 : 1);
+    ctx.save();
+    ctx.fillStyle = `rgba(232,230,240,${U.clamp(a, 0, 1)})`;
+    ctx.font = "16px 'SF Mono', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(this.text, Render.w / 2, Render.h - 70);
+    ctx.restore();
+  },
+});
+
+Director.Registry.register("flash", Director.effects.flash);
+Director.Registry.register("cameraShake", Director.effects.cameraShake);
+Director.Registry.register("slowMotion", Director.effects.slowMotion);
+Director.Registry.register("subtitle", Director.effects.subtitle);
+
+/* ---------------------------------------------------------------------
+ * Presence —— 在场系统
+ * ------------------------------------------------------------------- */
+const Presence = {
+  KEY: "axis.lastSeen",
+  awayDuration: 0,
+  init() {
+    const last = Number(localStorage.getItem(this.KEY)) || 0;
+    const now = U.now();
+    if (last > 0) this.awayDuration = now - last;
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        localStorage.setItem(this.KEY, String(U.now()));
+      } else {
+        const t = Number(localStorage.getItem(this.KEY)) || 0;
+        this.awayDuration = U.now() - t;
+      }
+    });
+  },
+};
+
+/* ---------------------------------------------------------------------
+ * Loop —— 主循环
+ * ------------------------------------------------------------------- */
+const Loop = {
+  last: 0, fps: 0, _frames: 0, _fpsTime: 0,
+  start() {
+    this.last = performance.now();
+    requestAnimationFrame((t) => this._frame(t));
+  },
+  _frame(now) {
+    const raw = (now - this.last) / 1000;
+    this.last = now;
+    const dt = Math.min(raw, 0.05);
+    const scaled = dt * AXIS.Time.timeScale;
+
+    World.update(scaled);
+    DimensionManager.current().update(scaled);
+    Director.update(dt);
+    AXIS.Debug.update(dt);
+    this._render();
+
+    this._frames++;
+    this._fpsTime += raw;
+    if (this._fpsTime >= 0.5) {
+      this.fps = Math.round(this._frames / this._fpsTime);
+      this._frames = 0; this._fpsTime = 0;
+    }
+    requestAnimationFrame((t) => this._frame(t));
+  },
+  _render() {
+    const ctx = Render.ctx;
+    let ox = 0, oy = 0;
+    Director.active.forEach((f) => { if (f.offset) { const o = f.offset(); ox += o.x; oy += o.y; } });
+
+    ctx.save();
+    ctx.clearRect(0, 0, Render.w, Render.h);
+    ctx.translate(ox, oy);
+
+    DimensionManager.current().render(ctx);
+
+    // 字幕
+    Director.active.forEach((f) => { if (f.draw) f.draw(ctx); });
+    // 闪白
+    Director.active.forEach((f) => { if (f.alpha) { const a = f.alpha(); ctx.fillStyle = `rgba(255,255,255,${a})`; ctx.fillRect(-ox, -oy, Render.w, Render.h); } });
+
+    ctx.restore();
+  },
+};
+
+/* ---------------------------------------------------------------------
+ * Render —— 画布 + 绘制函数
+ * ------------------------------------------------------------------- */
+const Render = {
+  cv: null, ctx: null, w: 0, h: 0,
+  init() {
+    this.cv = document.getElementById("stage");
+    this.ctx = this.cv.getContext("2d");
+    this.resize();
+    window.addEventListener("resize", () => this.resize());
+  },
+  resize() { this.w = this.cv.width = window.innerWidth; this.h = this.cv.height = window.innerHeight; },
+};
+
+function drawSky(ctx, cam) {
+  // 留白：大片空 + 极淡的竖向光柱（计白当黑）
+  const g = ctx.createLinearGradient(0, 0, 0, Render.h);
+  g.addColorStop(0, "#0b0b10");
+  g.addColorStop(1, "#101018");
+  ctx.fillStyle = g;
+  ctx.fillRect(cam, 0, Render.w, Render.h);
+
+  // 远处一根"轴"（世界尽头的坐标轴，尺度反差）
+  ctx.strokeStyle = "rgba(207,214,255,0.10)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(World.worldW + 40 - cam, Render.h);
+  ctx.lineTo(World.worldW + 40 - cam, 40);
+  ctx.stroke();
+}
+
+function drawPlatforms(ctx) {
+  ctx.fillStyle = "rgba(207,214,255,0.14)";
+  ctx.strokeStyle = "rgba(207,214,255,0.25)";
+  ctx.lineWidth = 1;
+  World.platforms.forEach((p) => {
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+    ctx.strokeRect(p.x, p.y, p.w, p.h);
+  });
+}
+
+function drawBlanks(ctx) {
+  World.blanks.forEach((b) => {
+    const r = b.radius;
+    if (b.reveal > 0.01) {
+      // 显形中的留白：柔和光晕（虚转实）
+      const a = b.reveal;
+      const g = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, r);
+      g.addColorStop(0, `rgba(207,214,255,${0.10 * a})`);
+      g.addColorStop(1, "rgba(207,214,255,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(b.x, b.y, r, 0, Math.PI * 2); ctx.fill();
+    }
+    // 未显形：极淡的虚线圈（暗示"这里有空白"）
+    ctx.strokeStyle = `rgba(207,214,255,${0.08 + 0.12 * b.reveal})`;
+    ctx.setLineDash([4, 6]);
+    ctx.beginPath(); ctx.arc(b.x, b.y, r * 0.7, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+  });
+}
+
+function drawMarkers(ctx) {
+  World.markers.forEach((m) => {
+    if (m.hidden && !World._blankRevealed(m.id)) return;   // 藏于空白中，未显形
+    const revealed = m.hidden ? World.blanks.find((b) => b.markerId === m.id).reveal : 1;
+    const alpha = m.read ? 1 : 0.45 * revealed;
+    // 界碑：竖长碑 + 顶部标记
+    const top = m.y - 46;
+    ctx.strokeStyle = `rgba(207,214,255,${alpha})`;
+    ctx.fillStyle = `rgba(207,214,255,${alpha * 0.5})`;
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(m.x - 3, top + 10, 6, 36);
+    ctx.strokeRect(m.x - 3, top + 10, 6, 36);
+    // 碑顶圆点
+    ctx.beginPath(); ctx.arc(m.x, top, 4, 0, Math.PI * 2); ctx.fill();
+    // id
+    ctx.fillStyle = `rgba(232,230,240,${alpha})`;
+    ctx.font = "11px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(String(m.id), m.x, top - 10);
+    // 已读打勾
+    if (m.read) { ctx.fillText("✓", m.x, top - 22); }
+  });
+}
+
+function drawPlayer(ctx) {
+  const p = World.player;
+  const x = p.x, y = p.y;         // y 是脚底
+  const h = p.h, w = p.w;
+  const breathe = Math.sin(performance.now() / 1000 * 2) * 1.5;
+  const swing = Math.sin(p.walkPhase) * 3;
+
+  ctx.save();
+  ctx.translate(x, y);
+
+  // 纸面人：身体（一张竖长的纸）
+  ctx.fillStyle = "#e8e6f0";
+  ctx.fillRect(-w / 2 + swing * 0.3, -h + breathe, w, h * 0.6);
+
+  // 头
+  ctx.beginPath();
+  ctx.arc(0, -h + breathe - 4, 6, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 腿（走路交替摆动）
+  const legSwing = Math.sin(p.walkPhase);
+  ctx.fillStyle = "#cfd6ff";
+  ctx.fillRect(-w / 2 - 1 + legSwing * 2, -h * 0.4, 4, h * 0.4);
+  ctx.fillRect(w / 2 - 3 - legSwing * 2, -h * 0.4, 4, h * 0.4);
+
+  // 面向
+  ctx.fillStyle = "rgba(207,214,255,0.8)";
+  ctx.beginPath();
+  ctx.arc(p.facing * 5, -h + breathe - 4, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawHUD(ctx) {
+  ctx.fillStyle = "rgba(232,230,240,0.75)";
+  ctx.font = "12px monospace";
+  ctx.textAlign = "left";
+  ctx.fillText(`界碑 ${World.readCount}/${World.totalMarkers}`, 16, Render.h - 16);
+  if (World.cracked) {
+    ctx.fillStyle = "rgba(232,230,240,0.9)";
+    ctx.fillText("裂缝已出现 —— 世界开始折叠", 16, Render.h - 34);
+  }
+}
+
+/* ---------------------------------------------------------------------
+ * Debug —— 调试面板
+ * ------------------------------------------------------------------- */
+const Debug = {
+  el: null,
+  init() {
+    this.el = document.getElementById("debug");
+    this._build();
+    this.refreshModeButtons();
+  },
+  _build() {
+    this.el.innerHTML = `
+      <h1>降维 · 第一章《平面》</h1>
+      <div class="row">FPS <b id="d-fps">--</b></div>
+      <div class="row">模式 <b id="d-mode">--</b></div>
+      <div class="row">坐标 <b id="d-pos">--</b></div>
+      <div class="row">界碑 <b id="d-marker">--</b></div>
+      <div class="row">离开 <b id="d-away">--</b> s</div>
+      <hr class="sep">
+      <button data-dim="2d">1 · 2D 主模式</button>
+      <button data-dim="iso2.5d">2 · 2.5D 等距</button>
+      <button data-dim="3d">3 · 3D</button>
+      <button data-dim="slice4d">4 · 四维切片</button>
+      <hr class="sep">
+      <button data-fx="flash">触发 · 闪白</button>
+      <button data-fx="cameraShake">触发 · 震屏</button>
+      <button data-fx="slowMotion">触发 · 慢动作</button>
+      <button data-reset>重置关卡</button>
+    `;
+    this.el.addEventListener("click", (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      if (b.dataset.dim) AXIS.DimensionManager.switchTo(b.dataset.dim);
+      if (b.dataset.fx) {
+        AXIS.Director.play([{ time: 0, effect: b.dataset.fx, params: {}, duration: b.dataset.fx === "slowMotion" ? 2 : 0.5 }]);
+      }
+      if (b.dataset.reset) { AXIS.World.reset(); AXIS.Director.stopAll(); }
+    });
+  },
+  refreshModeButtons() {
+    this.el.querySelectorAll("button[data-dim]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.dim === AXIS.DimensionManager.currentId());
+    });
+  },
+  update() {
+    this.el.querySelector("#d-fps").textContent = AXIS.Loop.fps;
+    this.el.querySelector("#d-mode").textContent = AXIS.DimensionManager.currentId();
+    const p = AXIS.World.player;
+    this.el.querySelector("#d-pos").textContent = `${Math.round(p.x)}, ${Math.round(p.y)}`;
+    this.el.querySelector("#d-marker").textContent = `${AXIS.World.readCount}/${AXIS.World.totalMarkers}`;
+    this.el.querySelector("#d-away").textContent = Math.round(AXIS.Presence.awayDuration);
+  },
+};
+
+/* ---------------------------------------------------------------------
+ * 装配与启动
+ * ------------------------------------------------------------------- */
+AXIS.Input = Input;
+AXIS.Time = Time;
+AXIS.World = World;
+AXIS.DimensionManager = DimensionManager;
+AXIS.Director = Director;
+AXIS.Presence = Presence;
+AXIS.Loop = Loop;
+AXIS.Debug = Debug;
+
+DimensionManager.register("2d", Mode2D);
+DimensionManager.register("iso2.5d", ModeIso25D);
+DimensionManager.register("3d", Mode3D);
+DimensionManager.register("slice4d", ModeSlice4D);
+
+Render.init();
+Input.init();
+Presence.init();
+Debug.init();
+World.reset();
+DimensionManager.switchTo("2d");
+Loop.start();
+</script>
+</body>
+</html>
