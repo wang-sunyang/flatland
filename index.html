@@ -1519,50 +1519,117 @@ function drawSliceHUD(ctx) {
 /* ---- 时间维《回响》绘制 ---- */
 function drawEcho(ctx, ghost) {
   const c5 = World.c5;
-  const p = World.player;
   const cx = Render.w / 2, cy = Render.h / 2 - 20;
+  const now = U.now();
 
   drawIsoGround(ctx, cx, cy);
 
-  // 轨迹线（越旧越淡）
+  // 1) 时间之河：发光轨迹（越旧越淡越细，如时光在你身后流淌）
   if (c5.trail.length > 1) {
+    ctx.lineCap = "round"; ctx.lineJoin = "round";
     for (let i = 1; i < c5.trail.length; i++) {
       const a = iso(cx, cy, c5.trail[i - 1].x, c5.trail[i - 1].y, c5.trail[i - 1].z);
       const b = iso(cx, cy, c5.trail[i].x, c5.trail[i].y, c5.trail[i].z);
-      const age = 1 - (U.now() - c5.trail[i].t) / 5;
-      ctx.strokeStyle = `rgba(207,214,255,${age * 0.4})`;
-      ctx.lineWidth = 1;
+      const age = U.clamp(1 - (now - c5.trail[i].t) / 5, 0, 1); // 1=新, 0=旧
+      // 外光晕
+      ctx.strokeStyle = `rgba(207,214,255,${age * 0.12})`;
+      ctx.lineWidth = 2 + age * 6;
+      ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+      // 内实线
+      ctx.strokeStyle = `rgba(232,230,240,${0.15 + age * 0.45})`;
+      ctx.lineWidth = 0.6 + age * 1.5;
       ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
     }
   }
 
-  // 回响之门
-  const g = iso(cx, cy, c5.goal.x, 0, c5.goal.z);
-  const pulse = Math.sin(performance.now() / 1000 * 3) * 4;
-  ctx.strokeStyle = "rgba(207,214,255,0.85)"; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.arc(g.sx, g.sy - 20, 14 + pulse, 0, Math.PI * 2); ctx.stroke();
-  ctx.fillStyle = "rgba(207,214,255,0.75)"; ctx.font = "11px monospace"; ctx.textAlign = "center";
-  ctx.fillText("回响之门", g.sx, g.sy - 44);
+  // 2) 回响之门（时间之门）
+  drawEchoGate(ctx, cx, cy, c5.goal);
 
-  // ghost（过去的自己，3 秒前）
-  if (ghost) {
-    const s = iso(cx, cy, ghost.x, ghost.y, ghost.z);
-    ctx.fillStyle = "rgba(207,214,255,0.4)";
-    ctx.beginPath(); ctx.arc(s.sx, s.sy - 18, 6, 0, Math.PI * 2); ctx.fill();
-    ctx.fillRect(s.sx - 3, s.sy - 16, 6, 16);
-  }
+  // 3) ghost 回声残影（过去的自己，3 秒前）
+  if (ghost) drawEchoGhost(ctx, cx, cy, ghost, c5.trail, now);
 
-  // 玩家
+  // 4) 玩家
   drawPlayerIso(ctx, cx, cy);
 
   drawEchoHUD(ctx);
 }
+
+/* 从轨迹中取最接近时刻 t 的点 */
+function echoPointAt(trail, t) {
+  let best = trail[0];
+  for (const pt of trail) { if (pt.t <= t) best = pt; else break; }
+  return best;
+}
+
+/* 回响之门：多层同心圆环 + 光晕 + 中心光点（时间之门） */
+function drawEchoGate(ctx, cx, cy, goal) {
+  const s = iso(cx, cy, goal.x, 0, goal.z);
+  const gx = s.sx, gy = s.sy - 20;
+  const breathe = Math.sin(performance.now() / 1000 * 2.4) * 0.5 + 0.5;
+  // 光晕
+  const halo = 30 + breathe * 14;
+  const grad = ctx.createRadialGradient(gx, gy, 0, gx, gy, halo);
+  grad.addColorStop(0, "rgba(207,214,255,0.28)");
+  grad.addColorStop(1, "rgba(207,214,255,0)");
+  ctx.fillStyle = grad;
+  ctx.beginPath(); ctx.arc(gx, gy, halo, 0, Math.PI * 2); ctx.fill();
+  // 三层同心圆环（时间之涟漪）
+  for (let i = 0; i < 3; i++) {
+    const r = 11 + i * 9 + Math.sin(performance.now() / 1000 * 3 + i * 1.7) * 3;
+    ctx.strokeStyle = `rgba(207,214,255,${0.72 - i * 0.16})`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(gx, gy, r, 0, Math.PI * 2); ctx.stroke();
+  }
+  // 中心光点
+  ctx.fillStyle = "rgba(232,230,240,0.92)";
+  ctx.beginPath(); ctx.arc(gx, gy, 2.6 + breathe * 1.6, 0, Math.PI * 2); ctx.fill();
+  // 文字（衬线，克制）
+  ctx.fillStyle = "rgba(207,214,255,0.85)";
+  ctx.font = "13px 'Songti SC','STSong','SimSun',serif";
+  ctx.textAlign = "center";
+  ctx.fillText("回响之门", gx, gy - 48);
+}
+
+/* ghost：过去的自己，带残影拖尾（时间涟漪）+ 呼吸光晕 */
+function drawEchoGhost(ctx, cx, cy, ghost, trail, now) {
+  // 残影拖尾：比 ghost 更旧的 3 层回声，越旧越淡
+  for (let k = 1; k <= 3; k++) {
+    const pt = echoPointAt(trail, now - 3 - k * 0.55);
+    if (!pt) continue;
+    const s = iso(cx, cy, pt.x, pt.y, pt.z);
+    drawEchoFigure(ctx, s.sx, s.sy, 0.16 - k * 0.03, 0.82);
+  }
+  // ghost 本体（3 秒前的自己）
+  const s = iso(cx, cy, ghost.x, ghost.y, ghost.z);
+  const breathe = Math.sin(performance.now() / 1000 * 2) * 0.5 + 0.5;
+  // 呼吸光晕
+  const halo = 20 + breathe * 6;
+  const grad = ctx.createRadialGradient(s.sx, s.sy - 16, 0, s.sx, s.sy - 16, halo);
+  grad.addColorStop(0, "rgba(207,214,255,0.20)");
+  grad.addColorStop(1, "rgba(207,214,255,0)");
+  ctx.fillStyle = grad;
+  ctx.beginPath(); ctx.arc(s.sx, s.sy - 16, halo, 0, Math.PI * 2); ctx.fill();
+  // 本体（半透明，与玩家同形）
+  drawEchoFigure(ctx, s.sx, s.sy, 0.5, 1);
+}
+
+/* 光之人形：头 + 身体（与玩家 drawPlayerIso 同构，可调透明度/缩放） */
+function drawEchoFigure(ctx, sx, sy, alpha, scale) {
+  const sc = scale || 1;
+  ctx.fillStyle = `rgba(232,230,240,${alpha})`;
+  ctx.beginPath(); ctx.arc(sx, sy - 20 * sc, 7 * sc, 0, Math.PI * 2); ctx.fill();
+  ctx.fillRect(sx - 4 * sc, sy - 18 * sc, 8 * sc, 22 * sc);
+}
 function drawEchoHUD(ctx) {
   const c5 = World.c5;
-  ctx.fillStyle = "rgba(232,230,240,0.75)"; ctx.font = "12px monospace"; ctx.textAlign = "left";
-  ctx.fillText(`第五章 · 回响 · 过去的自己与你同行`, 16, Render.h - 16);
-  ctx.fillText(`目标：抵达回响之门`, 16, Render.h - 34);
-  if (c5.completed) { ctx.fillStyle = "rgba(207,214,255,0.9)"; ctx.fillText("已与自我和解 ✓", 16, Render.h - 52); }
+  ctx.textAlign = "left";
+  ctx.fillStyle = "rgba(232,230,240,0.8)";
+  ctx.font = "13px 'Songti SC','STSong','SimSun',serif";
+  ctx.fillText("第五章 · 回响", 16, Render.h - 14);
+  ctx.fillStyle = "rgba(207,214,255,0.6)";
+  ctx.font = "12px 'Songti SC','STSong','SimSun',serif";
+  ctx.fillText("过去的你，与你同行 · 抵达回响之门", 16, Render.h - 34);
+  if (c5.completed) { ctx.fillStyle = "rgba(207,214,255,0.9)"; ctx.fillText("你与过去的自己，已和解", 16, Render.h - 54); }
 }
 
 /* ---------------------------------------------------------------------
