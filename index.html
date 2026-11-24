@@ -41,6 +41,7 @@
   #debug button.active { background: rgba(207, 214, 255, 0.28); border-color: var(--accent); }
   .hint { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
     color: var(--dim); font-size: 11px; letter-spacing: 1px; z-index: 9; pointer-events: none; text-align: center; }
+  body.intro #debug, body.intro .hint { opacity: 0; pointer-events: none; transition: opacity 0.8s ease; }
 </style>
 </head>
 <body>
@@ -76,7 +77,9 @@ const U = {
  * ------------------------------------------------------------------- */
 const Input = {
   keys: {},
+  mouse: { x: 0, y: 0, moved: false },
   init() {
+    this.mouse.x = window.innerWidth / 2; this.mouse.y = window.innerHeight / 2;
     window.addEventListener("keydown", (e) => {
       const k = e.key.toLowerCase();
       this.keys[k] = true;
@@ -84,6 +87,7 @@ const Input = {
     });
     window.addEventListener("keyup", (e) => { this.keys[e.key.toLowerCase()] = false; });
     window.addEventListener("pointerdown", () => { if (AXIS.Audio) AXIS.Audio.ensure(); });
+    window.addEventListener("pointermove", (e) => { this.mouse.x = e.clientX; this.mouse.y = e.clientY; this.mouse.moved = true; });
   },
   _handleKey(k) {
     if (AXIS.Audio) AXIS.Audio.ensure();
@@ -887,42 +891,158 @@ const Presence = {
 const Intro = {
   active: true,
   t: 0,
-  duration: 10.5,
+  duration: 12.5,
+  stars: [],
+  glow: { x: 0, y: 0 },
+  lines: [
+    { text: "你在场，世界就显现", at: 2.6 },
+    { text: "你离开，世界就隐没", at: 6.0 },
+  ],
+  hint: { text: "按任意键，走进这个世界", at: 9.2 },
+  initStars() {
+    this.stars = [];
+    for (let i = 0; i < 150; i++) {
+      this.stars.push({
+        x: Math.random(), y: Math.random(),
+        r: 0.4 + Math.random() * 1.4,
+        a: 0.04 + Math.random() * 0.32,
+        sp: 0.15 + Math.random() * 0.7,
+        ph: Math.random() * Math.PI * 2,
+      });
+    }
+  },
   start() {
     this.active = true;
     this.t = 0;
+    document.body.classList.add("intro");
+    this.initStars();
+    this.glow.x = Input.mouse.x || Render.w / 2;
+    this.glow.y = Input.mouse.y || Render.h / 2;
+    // 神启音景：持续极低频底 + C-G-C-G 主属和声（大音希声，克制）
     AXIS.Director.play([
-      { time: 0.0, effect: "rumble",   params: { freq: 30, vol: 0.14 }, duration: 3.5 },
-      { time: 2.2, effect: "subtitle", params: { text: "你在场，世界就显现" }, duration: 3.0 },
-      { time: 5.0, effect: "subtitle", params: { text: "你离开，世界就隐没" }, duration: 3.0 },
-      { time: 8.0, effect: "chime",    params: { freq: 523.25, vol: 0.3 }, duration: 3.0 },
-      { time: 8.3, effect: "flash",    params: { intensity: 0.55 }, duration: 0.6 },
+      { time: 0.4, effect: "rumble", params: { freq: 34, vol: 0.10 }, duration: 11.5 },
+      { time: 0.9, effect: "chime",  params: { freq: 261.63, vol: 0.15 }, duration: 3.6 },
+      { time: 2.6, effect: "chime",  params: { freq: 392.00, vol: 0.19 }, duration: 3.6 },
+      { time: 6.0, effect: "chime",  params: { freq: 523.25, vol: 0.22 }, duration: 4.2 },
+      { time: 9.3, effect: "chime",  params: { freq: 261.63, vol: 0.13 }, duration: 3.8 },
     ]);
   },
   update(dt) {
     if (!this.active) return;
     this.t += dt;
+    // 光点带着惯性缓动追随鼠标——"它看见你了"
+    const tx = Input.mouse.moved ? Input.mouse.x : Render.w / 2;
+    const ty = Input.mouse.moved ? Input.mouse.y : Render.h / 2;
+    const k = 1 - Math.pow(0.002, dt);
+    this.glow.x += (tx - this.glow.x) * k;
+    this.glow.y += (ty - this.glow.y) * k;
     const skip = (Input.x() !== 0 || Input.z() !== 0 || Input.jumpHeld());
-    if ((skip && this.t > 1.2) || this.t >= this.duration) this.end();
+    if ((skip && this.t > 1.5) || this.t >= this.duration) this.end();
   },
   end() {
     if (!this.active) return;
     this.active = false;
+    document.body.classList.remove("intro");
     AXIS.Director.stopAll();
+    // 优雅转场：先没入黑暗，再亮起进入游戏（不硬切）
+    AXIS.Director.play([
+      { time: 0,   effect: "fade", params: { from: 0, to: 1 }, duration: 0.5 },
+      { time: 0.5, effect: "fade", params: { from: 1, to: 0 }, duration: 0.9 },
+    ]);
     AXIS.Presence.checkReturn();
   },
   render(ctx) {
     const w = Render.w, h = Render.h;
-    const breathe = Math.sin(this.t * 2) * 0.5 + 0.5;
-    const r = 24 + breathe * 60 + this.t * 5;
-    const alpha = Math.min(1, this.t / 1.5) * 0.6;
-    const g = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, r);
-    g.addColorStop(0, `rgba(207,214,255,${alpha})`);
+    const cx = w / 2, cy = h / 2;
+    const t = this.t;
+    const fadeIn = U.clamp(t / 1.7, 0, 1);
+    const breathe = Math.sin(t * 1.6) * 0.5 + 0.5;
+    const ringFade = U.clamp((t - 2.4) / 1.4, 0, 1);
+
+    // 1) 星空粒子：留白的底色，缓慢漂移、微弱闪烁
+    for (const s of this.stars) {
+      const px = (s.x + Math.sin(t * s.sp + s.ph) * 0.012) * w;
+      const py = (s.y + Math.cos(t * s.sp * 0.85 + s.ph) * 0.012) * h;
+      const tw = 0.5 + 0.5 * Math.sin(t * 0.6 + s.ph);
+      ctx.fillStyle = `rgba(207,214,255,${(s.a * (0.35 + 0.65 * tw) * fadeIn).toFixed(3)})`;
+      ctx.beginPath(); ctx.arc(px, py, s.r, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // 2) 核心光团：原点，缓慢呼吸
+    const coreR = 24 + breathe * 46 + t * 2.2;
+    const coreA = 0.5 * fadeIn;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
+    g.addColorStop(0, `rgba(207,214,255,${coreA.toFixed(3)})`);
+    g.addColorStop(0.4, `rgba(207,214,255,${(coreA * 0.35).toFixed(3)})`);
     g.addColorStop(1, "rgba(207,214,255,0)");
     ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(w / 2, h / 2, r, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = `rgba(232,230,240,${alpha})`;
-    ctx.beginPath(); ctx.arc(w / 2, h / 2, 3 + breathe * 2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx, cy, coreR, 0, Math.PI * 2); ctx.fill();
+
+    // 3) 完美几何环 + 旋转细轴：坐标宇宙的暗示，第二句之后渐显
+    if (ringFade > 0) {
+      const ra = 0.15 * ringFade * (0.5 + 0.5 * Math.sin(t * 0.8));
+      ctx.strokeStyle = `rgba(207,214,255,${ra.toFixed(3)})`;
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 3; i++) {
+        const rr = 96 + i * 50 + breathe * 5;
+        ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.stroke();
+      }
+      const ang = t * 0.12;
+      ctx.strokeStyle = `rgba(207,214,255,${(ra * 0.6).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.moveTo(cx - Math.cos(ang) * 260, cy - Math.sin(ang) * 260);
+      ctx.lineTo(cx + Math.cos(ang) * 260, cy + Math.sin(ang) * 260);
+      ctx.stroke();
+    }
+
+    // 4) 光点回应鼠标：它看见你了（唯一会"注意"到玩家的元素）
+    const gx = this.glow.x, gy = this.glow.y;
+    const halo = 26 + breathe * 16;
+    const gg = ctx.createRadialGradient(gx, gy, 0, gx, gy, halo);
+    gg.addColorStop(0, `rgba(232,230,240,${(0.45 * fadeIn).toFixed(3)})`);
+    gg.addColorStop(1, "rgba(232,230,240,0)");
+    ctx.fillStyle = gg;
+    ctx.beginPath(); ctx.arc(gx, gy, halo, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = `rgba(232,230,240,${(0.7 * fadeIn).toFixed(3)})`;
+    ctx.beginPath(); ctx.arc(gx, gy, 3 + breathe * 1.8, 0, Math.PI * 2); ctx.fill();
+
+    // 5) 逐字浮现文字 + 结束提示
+    this.renderLines(ctx, w, h, fadeIn);
+  },
+  renderLines(ctx, w, h, fadeIn) {
+    let current = null;
+    for (const line of this.lines) if (this.t >= line.at) current = line;
+    if (current) {
+      const local = this.t - current.at;
+      const chars = [...current.text];
+      const per = 0.16;
+      const progress = local / per;
+      const reveal = Math.min(chars.length, Math.floor(progress) + 1);
+      const step = 26;
+      const totalW = (chars.length - 1) * step;
+      const cx = w / 2, y = h * 0.66;
+      ctx.save();
+      ctx.font = "22px 'Kaiti SC', 'STKaiti', 'Songti SC', 'STSong', 'SimSun', serif";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillStyle = "rgb(232,230,240)";
+      for (let i = 0; i < reveal; i++) {
+        const x = cx - totalW / 2 + i * step;
+        let a = 1;
+        if (i === reveal - 1) a = U.clamp(progress - Math.floor(progress), 0, 1);
+        ctx.globalAlpha = U.clamp(a * fadeIn, 0, 1);
+        ctx.fillText(chars[i], x, y);
+      }
+      ctx.restore();
+    }
+    if (this.t >= this.hint.at) {
+      const a = (0.35 + 0.3 * Math.sin(this.t * 2.2)) * fadeIn;
+      ctx.save();
+      ctx.font = "13px 'SF Mono', monospace";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillStyle = `rgba(207,214,255,${U.clamp(a, 0, 1).toFixed(3)})`;
+      ctx.fillText(this.hint.text, w / 2, h * 0.8);
+      ctx.restore();
+    }
   },
 };
 
