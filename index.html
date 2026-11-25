@@ -43,6 +43,30 @@
     color: var(--dim); font-size: 11px; letter-spacing: 1px; z-index: 9; pointer-events: none; text-align: center;
     white-space: nowrap; max-width: 96vw; overflow: hidden; }
   body.intro #debug, body.intro .hint { opacity: 0; pointer-events: none; transition: opacity 0.8s ease; }
+
+  /* ---- 触屏虚拟控制 ---- */
+  body { overscroll-behavior: none; }
+  #touch { display: none; }
+  body.touch #touch { display: block; }
+  body.touch #debug, body.touch .hint { display: none; }
+  #touch .tbtn {
+    border-radius: 50%; border: 1px solid rgba(207, 214, 255, 0.4);
+    background: rgba(207, 214, 255, 0.10); color: var(--ink);
+    font-family: inherit; font-size: 13px;
+    display: flex; align-items: center; justify-content: center;
+    user-select: none; -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent; touch-action: none;
+  }
+  #touch .tbtn:active { background: rgba(207, 214, 255, 0.35); }
+  #touch .tbtn.active { background: rgba(207, 214, 255, 0.28); border-color: var(--accent); }
+  #touch .joy { position: fixed; left: 18px; bottom: 22px; width: 128px; height: 128px; z-index: 20; touch-action: none; }
+  #touch .joy .ring { position: absolute; inset: 0; border-radius: 50%; border: 1px solid rgba(207, 214, 255, 0.35); background: rgba(207, 214, 255, 0.05); }
+  #touch .joy .stick { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 50%; background: rgba(232, 230, 240, 0.38); border: 1px solid rgba(232, 230, 240, 0.55); }
+  #touch .jump { position: fixed; right: 22px; bottom: 26px; width: 78px; height: 78px; z-index: 20; font-size: 14px; }
+  #touch .fns { position: fixed; right: 22px; bottom: 118px; z-index: 20; display: flex; gap: 8px; }
+  #touch .fns .tbtn { width: 46px; height: 46px; font-size: 12px; }
+  #touch .dims { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; gap: 6px; }
+  #touch .dims .tbtn { width: 42px; height: 42px; border-radius: 8px; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -51,6 +75,22 @@
 <canvas id="overlay"></canvas>
 <div id="debug"></div>
 <div class="hint">1 平面 · 2 裂隙 · 3 深度 · 4 切片 · 5 回响 | WASD 移动 · 空格跳跃 · Q/E 切 W · L 慢动作</div>
+<div id="touch">
+  <div class="joy" id="joy"><div class="ring"></div><div class="stick" id="stick"></div></div>
+  <div class="dims">
+    <button class="tbtn" data-dim="2d">1</button>
+    <button class="tbtn" data-dim="iso2.5d">2</button>
+    <button class="tbtn" data-dim="3d">3</button>
+    <button class="tbtn" data-dim="slice4d">4</button>
+    <button class="tbtn" data-dim="echo">5</button>
+  </div>
+  <button class="tbtn jump" id="jump">跳</button>
+  <div class="fns">
+    <button class="tbtn" id="wminus">W−</button>
+    <button class="tbtn" id="wplus">W＋</button>
+    <button class="tbtn" id="slow">慢</button>
+  </div>
+</div>
 
 <script>
 "use strict";
@@ -79,6 +119,7 @@ const U = {
 const Input = {
   keys: {},
   mouse: { x: 0, y: 0, moved: false },
+  vx: 0, vz: 0, virtualJump: false,   // 触屏虚拟输入（摇杆 + 按钮）
   init() {
     this.mouse.x = window.innerWidth / 2; this.mouse.y = window.innerHeight / 2;
     window.addEventListener("keydown", (e) => {
@@ -114,18 +155,97 @@ const Input = {
     ]);
   },
   x() {
-    let v = 0;
+    let v = this.vx;
     if (this.keys["arrowleft"] || this.keys["a"]) v -= 1;
     if (this.keys["arrowright"] || this.keys["d"]) v += 1;
-    return v;
+    return U.clamp(v, -1, 1);
   },
   z() {
-    let v = 0;
+    let v = this.vz;
     if (this.keys["arrowup"] || this.keys["w"]) v -= 1;
     if (this.keys["arrowdown"] || this.keys["s"]) v += 1;
-    return v;
+    return U.clamp(v, -1, 1);
   },
-  jumpHeld() { return !!(this.keys[" "] || this.keys["j"]); },
+  jumpHeld() { return !!(this.virtualJump || this.keys[" "] || this.keys["j"]); },
+};
+
+/* ---------------------------------------------------------------------
+ * TouchControls —— 触屏虚拟控制（摇杆 + 按钮）
+ * ------------------------------------------------------------------- */
+const TouchControls = {
+  enabled: false,
+  joy: null, stick: null, joyCenter: { x: 0, y: 0 }, activePointer: null,
+  init() {
+    const coarse = window.matchMedia &&
+      (window.matchMedia("(pointer: coarse)").matches || "ontouchstart" in window);
+    if (!coarse) return;
+    this.enabled = true;
+    document.body.classList.add("touch");
+    this._bind();
+    this.refreshDims();
+  },
+  _bind() {
+    this.joy = document.getElementById("joy");
+    this.stick = document.getElementById("stick");
+    const center = () => {
+      const r = this.joy.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    };
+    this.joy.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      this.activePointer = e.pointerId;
+      try { this.joy.setPointerCapture(e.pointerId); } catch (err) {}
+      this.joyCenter = center();
+      this._moveStick(e.clientX, e.clientY);
+    });
+    this.joy.addEventListener("pointermove", (e) => {
+      if (e.pointerId !== this.activePointer) return;
+      this._moveStick(e.clientX, e.clientY);
+    });
+    const release = (e) => {
+      if (e.pointerId !== this.activePointer) return;
+      this.activePointer = null;
+      this.stick.style.transform = "translate(0,0)";
+      Input.vx = 0; Input.vz = 0;
+    };
+    this.joy.addEventListener("pointerup", release);
+    this.joy.addEventListener("pointercancel", release);
+
+    const jump = document.getElementById("jump");
+    jump.addEventListener("pointerdown", (e) => { e.preventDefault(); Input.virtualJump = true; });
+    const jumpUp = (e) => { e.preventDefault(); Input.virtualJump = false; };
+    jump.addEventListener("pointerup", jumpUp);
+    jump.addEventListener("pointercancel", jumpUp);
+
+    document.getElementById("wminus").addEventListener("pointerdown", (e) => { e.preventDefault(); Input._shiftSlice(-1); });
+    document.getElementById("wplus").addEventListener("pointerdown", (e) => { e.preventDefault(); Input._shiftSlice(1); });
+    document.getElementById("slow").addEventListener("pointerdown", (e) => { e.preventDefault(); AXIS.Time.toggleSlowMotion(); });
+
+    document.querySelectorAll("#touch .dims .tbtn").forEach((b) => {
+      b.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        if (AXIS.Audio) AXIS.Audio.ensure();
+        AXIS.DimensionManager.switchTo(b.dataset.dim);
+      });
+    });
+  },
+  _moveStick(cx, cy) {
+    const dx = cx - this.joyCenter.x, dy = cy - this.joyCenter.y;
+    const max = 48;
+    const len = Math.hypot(dx, dy);
+    const cl = len > max ? max / len : 1;
+    const ox = dx * cl, oy = dy * cl;
+    this.stick.style.transform = "translate(" + ox + "px," + oy + "px)";
+    Input.vx = ox / max;   // 屏幕右 → 世界 x+
+    Input.vz = oy / max;   // 屏幕下 → 世界 z+（向前）
+  },
+  refreshDims() {
+    if (!this.enabled) return;
+    const cur = AXIS.DimensionManager.currentId();
+    document.querySelectorAll("#touch .dims .tbtn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.dim === cur);
+    });
+  },
 };
 
 /* ---------------------------------------------------------------------
@@ -251,6 +371,7 @@ const DimensionManager = {
     this.modes[id].enter();
     if (changed && !silent) this._playRevelation(id);
     AXIS.Debug.refreshModeButtons();
+    if (AXIS.TouchControls) AXIS.TouchControls.refreshDims();
   },
   // 升维即神启：每切一次维度，就是一次"看见不可见之物"的顿悟
   _playRevelation(id) {
@@ -2025,6 +2146,7 @@ const Debug = {
 AXIS.Input = Input; AXIS.Time = Time; AXIS.World = World; AXIS.DimensionManager = DimensionManager;
 AXIS.Director = Director; AXIS.Audio = Audio; AXIS.Presence = Presence; AXIS.Loop = Loop;
 AXIS.Debug = Debug; AXIS.Intro = Intro; AXIS.Progress = Progress; AXIS.Atmosphere = Atmosphere;
+AXIS.TouchControls = TouchControls;
 
 DimensionManager.register("2d", Mode2D);
 DimensionManager.register("iso2.5d", ModeIso25D);
@@ -2032,7 +2154,7 @@ DimensionManager.register("3d", Mode3D);
 DimensionManager.register("slice4d", ModeSlice4D);
 DimensionManager.register("echo", ModeEcho);
 
-Render.init(); Input.init(); Presence.init(); Debug.init(); Atmosphere.init(); World.resetAll();
+Render.init(); Input.init(); Presence.init(); Debug.init(); Atmosphere.init(); TouchControls.init(); World.resetAll();
 const initialMode = ((location.hash || "").match(/mode=([\w.]+)/) || [])[1];
 DimensionManager.switchTo(initialMode && DimensionManager.modes[initialMode] ? initialMode : "2d", true);
 const skipIntro = /skip/.test(location.hash || "");
