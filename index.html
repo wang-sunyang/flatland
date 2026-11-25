@@ -516,6 +516,10 @@ const World = {
     start: { x: 60, z: 200 },
     goal: { x: 520, z: -120 },
     trail: [],
+    ripples: [],
+    stepAcc: 0,
+    stillT: 0,
+    lastFuse: 0,
     completed: false,
   },
 
@@ -535,7 +539,7 @@ const World = {
     this.c2.fold.z = this.c2.fold.max; this.c2.completed = false;
     this.c3.completed = false;
     this.c4.currentW = 0; this.c4.glimpse = 0; this.c4.completed = false;
-    this.c5.trail = []; this.c5.completed = false;
+    this.c5.trail = []; this.c5.ripples = []; this.c5.stepAcc = 0; this.c5.stillT = 0; this.c5.lastFuse = 0; this.c5.completed = false;
     if (AXIS.Progress) AXIS.Progress.done6 = false;
   },
   _blankRevealed(markerId) {
@@ -963,6 +967,9 @@ const ModeEcho = {
     World.player.z = World.c5.start.z;
     World.player.y = 0;
     World.c5.trail = [];
+    World.c5.ripples = [];
+    World.c5.stepAcc = 0;
+    World.c5.stillT = 0;
     this.ghost = null;
   },
   exit() {},
@@ -973,14 +980,34 @@ const ModeEcho = {
   },
   _updateChapter5(dt) {
     const p = World.player, c5 = World.c5;
-    // 记录轨迹（保留最近 5 秒）
+    // 记录轨迹（保留最近 8 秒，时间之河更绵长）
     c5.trail.push({ x: p.x, y: p.y, z: p.z, t: U.now() });
-    while (c5.trail.length && U.now() - c5.trail[0].t > 5) c5.trail.shift();
+    while (c5.trail.length && U.now() - c5.trail[0].t > 8) c5.trail.shift();
     // ghost = 3 秒前的位置
     const target = U.now() - 3;
     let ghost = c5.trail[0];
     for (const pt of c5.trail) { if (pt.t <= target) ghost = pt; else break; }
     this.ghost = ghost;
+
+    // 行走涟漪：在时间之河上，每一步都漾开一圈
+    const speed = Math.hypot(p.vx, p.vz);
+    if (p.onGround && speed > 5) {
+      c5.stepAcc += speed * dt;
+      if (c5.stepAcc > 34) { c5.stepAcc = 0; c5.ripples.push({ x: p.x, z: p.z, t: U.now() }); }
+    }
+    while (c5.ripples.length && U.now() - c5.ripples[0].t > 1.6) c5.ripples.shift();
+
+    // 回声合一：当你停下，过去的你（3 秒前）追上此刻的你
+    if (speed < 5 && ghost) c5.stillT += dt; else c5.stillT = 0;
+    const distGhost = ghost ? Math.hypot(ghost.x - p.x, ghost.z - p.z) : 999;
+    if (c5.stillT > 1.2 && distGhost < 14 && U.now() - (c5.lastFuse || 0) > 8) {
+      c5.lastFuse = U.now();
+      AXIS.Director.play([
+        { time: 0.0,  effect: "chime",    params: { freq: 659.25, vol: 0.16 }, duration: 2.6 },
+        { time: 0.05, effect: "flash",    params: { intensity: 0.14 }, duration: 0.45 },
+        { time: 0.15, effect: "subtitle", params: { text: "此刻，过去追上了你。" }, duration: 3.2 },
+      ]);
+    }
 
     if (!c5.completed && Math.abs(p.x - c5.goal.x) < 30 && Math.abs(p.z - c5.goal.z) < 30) {
       c5.completed = true;
@@ -2166,7 +2193,7 @@ function drawEcho(ctx, ghost) {
     for (let i = 1; i < c5.trail.length; i++) {
       const a = iso(cx, cy, c5.trail[i - 1].x, c5.trail[i - 1].y, c5.trail[i - 1].z);
       const b = iso(cx, cy, c5.trail[i].x, c5.trail[i].y, c5.trail[i].z);
-      const age = U.clamp(1 - (now - c5.trail[i].t) / 5, 0, 1); // 1=新, 0=旧
+      const age = U.clamp(1 - (now - c5.trail[i].t) / 8, 0, 1); // 1=新, 0=旧
       // 外光晕
       ctx.strokeStyle = `rgba(207,214,255,${age * 0.12})`;
       ctx.lineWidth = 2 + age * 6;
@@ -2178,11 +2205,44 @@ function drawEcho(ctx, ghost) {
     }
   }
 
+  // 1.5) 行走涟漪：每一步在时间上漾开一圈
+  for (const r of c5.ripples) {
+    const age = (now - r.t) / 1.6;
+    const rad = 6 + age * 42;
+    const a = 1 - age;
+    const s = iso(cx, cy, r.x, 0, r.z);
+    ctx.strokeStyle = `rgba(207,214,255,${(a * 0.5).toFixed(3)})`;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.ellipse(s.sx, s.sy, rad * 1.4, rad * 0.7, 0, 0, Math.PI * 2); ctx.stroke();
+  }
+
   // 2) 回响之门（时间之门）
   drawEchoGate(ctx, cx, cy, c5.goal);
 
   // 3) ghost 回声残影（过去的自己，3 秒前）
   if (ghost) drawEchoGhost(ctx, cx, cy, ghost, c5.trail, now);
+
+  // 3.5) 时间之弦：你与过去的自己，始终相连（距离远=松弛下垂，近=绷直发光）
+  if (ghost) {
+    const a = iso(cx, cy, World.player.x, World.player.y, World.player.z);
+    const b = iso(cx, cy, ghost.x, ghost.y, ghost.z);
+    const dist = Math.hypot(ghost.x - World.player.x, ghost.z - World.player.z);
+    const link = U.clamp(1 - dist / 560, 0.16, 0.95); // 越近弦越亮越紧
+    const breathe = 0.5 + 0.5 * Math.sin(now / 1000 * 2);
+    const ay = a.sy - 14, by = b.sy - 14;
+    const mx = (a.sx + b.sx) / 2, my = (ay + by) / 2;
+    const sag = (1 - link) * 34 + 6; // 松弛时下垂，紧张时绷直
+    ctx.lineCap = "round";
+    // 外光晕
+    ctx.strokeStyle = `rgba(207,214,255,${(link * 0.16 + 0.05).toFixed(3)})`;
+    ctx.lineWidth = 2 + link * 4 + breathe;
+    ctx.beginPath(); ctx.moveTo(a.sx, ay); ctx.quadraticCurveTo(mx, my + sag, b.sx, by); ctx.stroke();
+    // 内芯
+    ctx.strokeStyle = `rgba(232,230,240,${(link * 0.6 + 0.08).toFixed(3)})`;
+    ctx.lineWidth = 0.7 + link * 1.3;
+    ctx.beginPath(); ctx.moveTo(a.sx, ay); ctx.quadraticCurveTo(mx, my + sag, b.sx, by); ctx.stroke();
+    ctx.lineCap = "butt";
+  }
 
   // 4) 玩家
   drawPlayerIso(ctx, cx, cy);
@@ -2201,7 +2261,8 @@ function echoPointAt(trail, t) {
 function drawEchoGate(ctx, cx, cy, goal) {
   const s = iso(cx, cy, goal.x, 0, goal.z);
   const gx = s.sx, gy = s.sy - 20;
-  const breathe = Math.sin(performance.now() / 1000 * 2.4) * 0.5 + 0.5;
+  const now = performance.now();
+  const breathe = Math.sin(now / 1000 * 2.4) * 0.5 + 0.5;
   // 光晕
   const halo = 30 + breathe * 14;
   const grad = ctx.createRadialGradient(gx, gy, 0, gx, gy, halo);
@@ -2209,12 +2270,18 @@ function drawEchoGate(ctx, cx, cy, goal) {
   grad.addColorStop(1, "rgba(207,214,255,0)");
   ctx.fillStyle = grad;
   ctx.beginPath(); ctx.arc(gx, gy, halo, 0, Math.PI * 2); ctx.fill();
-  // 三层同心圆环（时间之涟漪）
+  // 三层同心圆环（时间之涟漪），环上流淌着时间的光点
   for (let i = 0; i < 3; i++) {
-    const r = 11 + i * 9 + Math.sin(performance.now() / 1000 * 3 + i * 1.7) * 3;
+    const r = 11 + i * 9 + Math.sin(now / 1000 * 3 + i * 1.7) * 3;
     ctx.strokeStyle = `rgba(207,214,255,${0.72 - i * 0.16})`;
     ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(gx, gy, r, 0, Math.PI * 2); ctx.stroke();
+    // 沿环流淌的光点（时间在门内流动）
+    const ang = now / 1000 * (0.5 + i * 0.25) + i * 2.1;
+    const px = gx + Math.cos(ang) * r;
+    const py = gy + Math.sin(ang) * r;
+    ctx.fillStyle = `rgba(232,230,240,${(0.62 - i * 0.12).toFixed(3)})`;
+    ctx.beginPath(); ctx.arc(px, py, 2.2 - i * 0.4, 0, Math.PI * 2); ctx.fill();
   }
   // 中心光点
   ctx.fillStyle = "rgba(232,230,240,0.92)";
