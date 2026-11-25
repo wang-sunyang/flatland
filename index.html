@@ -104,9 +104,13 @@ const Input = {
   _shiftSlice(d) {
     if (AXIS.DimensionManager.currentId() !== "slice4d") return;
     const w = AXIS.World.shiftSlice(d);
+    const color = (typeof WCOLOR !== "undefined" && WCOLOR[w]) || "207,214,255";
+    const x = Render.w / 2, y = Render.h * 0.42;
     AXIS.Director.play([
-      { time: 0, effect: "chime", params: { freq: 440 + w * 110, vol: 0.12 }, duration: 1.0 },
-      { time: 0, effect: "flash", params: { intensity: 0.08 }, duration: 0.2 },
+      { time: 0, effect: "chime",      params: { freq: 440 + w * 110, vol: 0.14 }, duration: 1.2 },
+      { time: 0, effect: "flash",      params: { intensity: 0.08 }, duration: 0.2 },
+      { time: 0, effect: "impactWave", params: { x, y, maxRadius: 160 }, duration: 0.7 },
+      { time: 0, effect: "particles",  params: { x, y, count: 22, color }, duration: 1.2 },
     ]);
   },
   x() {
@@ -617,7 +621,10 @@ const ModeSlice4D = {
         { time: 0.0, effect: "chime",      params: { freq: 587.33, vol: 0.3 }, duration: 3.2 },
         { time: 0.1, effect: "flash",      params: { intensity: 0.5 }, duration: 0.5 },
         { time: 0.2, effect: "cameraZoom", params: { keyframes: [{ t: 0, v: 1 }, { t: 0.5, v: 0.82 }, { t: 1, v: 1 }] }, duration: 2.2 },
-        { time: 0.3, effect: "particles",  params: { x: Render.w / 2, y: Render.h * 0.4, count: 60 }, duration: 2.2 },
+        { time: 0.25, effect: "impactWave", params: { x: Render.w / 2, y: Render.h * 0.4, maxRadius: 320 }, duration: 1.0 },
+        { time: 0.25, effect: "particles",  params: { x: Render.w / 2, y: Render.h * 0.4, count: 70, color: "207,214,255" }, duration: 2.4 },
+        { time: 0.25, effect: "particles",  params: { x: Render.w / 2, y: Render.h * 0.4, count: 40, color: "196,202,255" }, duration: 2.4 },
+        { time: 0.25, effect: "particles",  params: { x: Render.w / 2, y: Render.h * 0.4, count: 40, color: "186,224,244" }, duration: 2.4 },
         { time: 0.7, effect: "subtitle",   params: { text: "你看见了一切可能。" }, duration: 3.5 },
         { time: 1.5, effect: "chime",      params: { freq: 784, vol: 0.2 }, duration: 2.8 },
         { time: 3.5, effect: "subtitle",   params: { text: "按 5 进入第五章《回响》" }, duration: 3.0 },
@@ -1705,6 +1712,9 @@ function drawSlice4D(ctx) {
   ctx.fillStyle = bandGrad;
   ctx.fillRect(0, bandY - 20, Render.w, 40);
 
+  // 切片网络骨架：同层节点相连，让每个 W 层成为一个可见的"层"
+  drawSliceLinks(ctx, proj, c4.nodes);
+
   const items = [];
   c4.nodes.forEach((n) => items.push({ type: "node", x: n.x, z: n.z, w: n.w, depth: n.x + n.z }));
   items.push({ type: "gate", x: c4.gate.x, z: c4.gate.z, w: c4.gate.w, depth: c4.gate.x + c4.gate.z });
@@ -1719,6 +1729,35 @@ function drawSlice4D(ctx) {
 
   drawSliceHUD(ctx);
 }
+
+/* 同层节点连线：每个 W 层是一张可见的"切片网络骨架" */
+function drawSliceLinks(ctx, proj, nodes) {
+  const c4 = World.c4;
+  const glimpsed = c4.glimpse || 0;
+  const groups = {};
+  nodes.forEach((n) => { (groups[n.w] = groups[n.w] || []).push(n); });
+  for (const w of [0, 1, 2]) {
+    const list = groups[w] || [];
+    if (list.length < 2) continue;
+    const wc = WCOLOR[w] || WCOLOR[0];
+    const isCurrent = w === c4.currentW;
+    // 当前层实线常亮；其他层仅在全知一瞥时以虚线短暂显现
+    const alpha = isCurrent ? 0.4 : (glimpsed > 0 ? 0.4 * glimpsed : 0);
+    if (alpha <= 0.01) continue;
+    ctx.strokeStyle = `rgba(${wc},${alpha.toFixed(3)})`;
+    ctx.lineWidth = isCurrent ? 1.2 : 1;
+    ctx.setLineDash(isCurrent ? [] : [3, 5]);
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const a = proj(list[i].x, 60, list[i].z);
+        const b = proj(list[j].x, 60, list[j].z);
+        ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+      }
+    }
+    ctx.setLineDash([]);
+  }
+}
+
 function drawSliceNode(ctx, proj, n) {
   const c4 = World.c4;
   const current = (n.w === c4.currentW);
