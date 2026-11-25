@@ -160,6 +160,7 @@ const World = {
       { x: 1800, radius: 150, reveal: 0, markerId: 7 },
     ],
     readCount: 0, totalMarkers: 7, cracked: false,
+    bounds: { xMin: -80, xMax: 2000, zMin: -200, zMax: 360 },
   },
 
   c2: {
@@ -273,8 +274,9 @@ const DimensionManager = {
 /* ---------------------------------------------------------------------
  * 共享：玩家物理
  * ------------------------------------------------------------------- */
-function stepPlayerPhysics(dt, moveX, moveZ, doJump, groundY) {
+function stepPlayerPhysics(dt, moveX, moveZ, doJump, groundY, bounds) {
   const p = World.player;
+  const b = bounds || World.bounds;
   p.vx = moveX * World.MOVE_SPEED;
   p.vz = moveZ * World.MOVE_SPEED;
   p.x += p.vx * dt;
@@ -295,8 +297,8 @@ function stepPlayerPhysics(dt, moveX, moveZ, doJump, groundY) {
   }
   if (doJump && p.onGround) { p.vy = World.JUMP_V; p.onGround = false; }
 
-  p.x = U.clamp(p.x, World.bounds.xMin, World.bounds.xMax);
-  p.z = U.clamp(p.z, World.bounds.zMin, World.bounds.zMax);
+  p.x = U.clamp(p.x, b.xMin, b.xMax);
+  p.z = U.clamp(p.z, b.zMin, b.zMax);
 }
 
 /* ----- IDimensionMode：2D 横版（章一《平面》）----- */
@@ -306,7 +308,7 @@ const Mode2D = {
   exit() {},
   update(dt) {
     const p = World.player;
-    stepPlayerPhysics(dt, Input.x(), Input.z() * 0.25, Input.jumpHeld(), 0);
+    stepPlayerPhysics(dt, Input.x(), Input.z() * 0.25, Input.jumpHeld(), 0, World.c1.bounds);
     this._updateChapter1(dt);
     const target = U.clamp(p.x - Render.w * 0.4, 0, 2000 - Render.w);
     this.camera.x += (target - this.camera.x) * Math.min(1, dt * 6);
@@ -1130,17 +1132,34 @@ const Progress = {
   },
   playFinale() {
     const w = Render.w, h = Render.h;
+    const serif = "22px 'Kaiti SC','STKaiti','Songti SC','STSong','SimSun',serif";
+    const y = h * 0.42;
     AXIS.Director.play([
-      { time: 0.0, effect: "fade",      params: { from: 0, to: 1 }, duration: 1.2 },
-      { time: 1.2, effect: "subtitle",  params: { text: "降维 · 你在场，世界就显现" }, duration: 3.0 },
-      { time: 1.2, effect: "chime",     params: { freq: 392, vol: 0.3 }, duration: 3.0 },
-      { time: 3.4, effect: "subtitle",  params: { text: "你离开，世界就隐没" }, duration: 3.0 },
-      { time: 3.4, effect: "chime",     params: { freq: 523.25, vol: 0.3 }, duration: 3.0 },
-      { time: 5.8, effect: "particles", params: { x: w / 2, y: h / 2, count: 120 }, duration: 2.8 },
-      { time: 6.2, effect: "subtitle",  params: { text: "你不是它的神，你是它的一体" }, duration: 4.0 },
-      { time: 8.6, effect: "fade",      params: { from: 0, to: 0.9 }, duration: 1.6 },
-      { time: 10.2, effect: "subtitle", params: { text: "—— 记得回来看它。" }, duration: 4.5 },
-      { time: 10.2, effect: "chime",    params: { freq: 392, vol: 0.22 }, duration: 4.0 },
+      // 开场：低频轰鸣（庄重底音，不遮挡画面）
+      { time: 0.0, effect: "rumble",    params: { freq: 28, vol: 0.4 }, duration: 2.8 },
+
+      // 第一句：在场（C4）
+      { time: 1.2, effect: "subtitle",  params: { text: "你在场，世界就显现", y, font: serif }, duration: 3.0 },
+      { time: 1.2, effect: "chime",     params: { freq: 392.00, vol: 0.3 }, duration: 3.0 },
+      { time: 1.4, effect: "particles", params: { x: w / 2, y: h * 0.3, count: 40, color: "207,214,255" }, duration: 2.4 },
+
+      // 第二句：隐没（G4）
+      { time: 4.6, effect: "subtitle",  params: { text: "你离开，世界就隐没", y, font: serif }, duration: 3.0 },
+      { time: 4.6, effect: "chime",     params: { freq: 523.25, vol: 0.28 }, duration: 3.0 },
+
+      // 第三句：一体（E5，转折——冲击波 + 大量粒子 + 微闪白）
+      { time: 8.0, effect: "subtitle",  params: { text: "你不是它的神，你是它的一体", y, font: serif }, duration: 3.6 },
+      { time: 8.0, effect: "chime",     params: { freq: 659.25, vol: 0.3 }, duration: 3.4 },
+      { time: 8.0, effect: "impactWave", params: { x: w / 2, y, maxRadius: 360 }, duration: 1.2 },
+      { time: 8.2, effect: "particles", params: { x: w / 2, y, count: 120, color: "232,230,240" }, duration: 3.0 },
+      { time: 8.2, effect: "flash",     params: { intensity: 0.3 }, duration: 0.5 },
+
+      // 终句：记得回来（回到 C4，闭环；低频余韵 + 缓缓隐入留白）
+      { time: 12.0, effect: "subtitle", params: { text: "—— 记得回来看它。", y, font: serif }, duration: 5.2 },
+      { time: 12.0, effect: "chime",    params: { freq: 392.00, vol: 0.24 }, duration: 5.0 },
+      { time: 12.0, effect: "rumble",   params: { freq: 32, vol: 0.28 }, duration: 4.0 },
+      { time: 12.2, effect: "particles", params: { x: w / 2, y: h * 0.3, count: 60, color: "207,214,255" }, duration: 4.0 },
+      { time: 15.4, effect: "fade",     params: { from: 0, to: 0.85 }, duration: 2.6 },
     ]);
   },
 };
@@ -1294,29 +1313,52 @@ function drawMarkers2D(ctx, GROUND) {
 }
 function drawBlanks2D(ctx, GROUND) {
   const y = GROUND;
+  const now = performance.now();
   World.c1.blanks.forEach((b) => {
-    const breathe = Math.sin(performance.now() / 1000 * 2 + b.x) * 0.5 + 0.5;
     const r = b.reveal;
-    // 虚实相生：凝视空白，实才显形
+    const breathe = Math.sin(now / 1000 * 2 + b.x) * 0.5 + 0.5;
+
+    // 1) 维度涟漪：从中心扩散的同心细波纹（暗示"尚未展开的维度"）
+    //    未显形时稀疏缓慢（虚），显形时密集加速（实）
+    for (let i = 0; i < 3; i++) {
+      const phase = (now / 1000 * (0.5 + r * 1.6) + i / 3) % 1;
+      const rr = b.radius * (0.18 + phase * 0.78) * (0.82 + r * 0.18);
+      const a = (1 - phase) * (0.05 + r * 0.2);
+      ctx.strokeStyle = `rgba(207,214,255,${a.toFixed(3)})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(b.x, y, rr, 0, Math.PI * 2); ctx.stroke();
+    }
+
+    // 2) 径向光晕：显形时增强（被看见 = 实）
     if (r > 0.01) {
       const g = ctx.createRadialGradient(b.x, y, 0, b.x, y, b.radius);
-      g.addColorStop(0, `rgba(207,214,255,${(0.12 * r).toFixed(3)})`);
-      g.addColorStop(0.6, `rgba(207,214,255,${(0.05 * r).toFixed(3)})`);
+      g.addColorStop(0, `rgba(207,214,255,${(0.14 * r).toFixed(3)})`);
+      g.addColorStop(0.6, `rgba(207,214,255,${(0.06 * r).toFixed(3)})`);
       g.addColorStop(1, "rgba(207,214,255,0)");
       ctx.fillStyle = g;
       ctx.beginPath(); ctx.arc(b.x, y, b.radius, 0, Math.PI * 2); ctx.fill();
     }
-    // 虚线圆：未显形时极淡（虚），显形时转实并脉动
-    const ringR = b.radius * 0.7 * (1 + 0.04 * Math.sin(performance.now() / 1000 * 1.5));
-    ctx.strokeStyle = `rgba(207,214,255,${(0.05 + 0.5 * r).toFixed(3)})`;
-    ctx.setLineDash([4, 6 - 3 * r]);
-    ctx.lineWidth = 1 + 0.5 * r;
+
+    // 3) 主圆环：未显形极淡虚线（虚），显形转实线并脉动（实）
+    const ringR = b.radius * 0.7 * (1 + 0.05 * Math.sin(now / 1000 * 1.5) * r);
+    ctx.strokeStyle = `rgba(207,214,255,${(0.06 + 0.5 * r).toFixed(3)})`;
+    ctx.setLineDash(r > 0.98 ? [] : [4, 6 - 3.5 * r]);
+    ctx.lineWidth = 1 + 0.6 * r;
     ctx.beginPath(); ctx.arc(b.x, y, ringR, 0, Math.PI * 2); ctx.stroke();
     ctx.setLineDash([]);
-    // 未显形时的低语光点（"这里有东西，尚未被看见"）
-    if (r < 0.999) {
-      ctx.fillStyle = `rgba(232,230,240,${(0.25 * (1 - r)).toFixed(3)})`;
-      ctx.beginPath(); ctx.arc(b.x, y, 2 + breathe * 1.5, 0, Math.PI * 2); ctx.fill();
+
+    // 4) 中心低语光点：未显形时微弱呼吸（"这里有东西，尚未被看见"）
+    //    显形过渡时绽放（变大变亮），完全显形后隐去（让位给隐藏界碑）
+    const dotR = 2 + breathe * 1.5 + r * 7;
+    const dotA = r < 0.999 ? (0.22 * (1 - r) + 0.55 * r) : 0;
+    if (dotA > 0.01) {
+      const halo = ctx.createRadialGradient(b.x, y, 0, b.x, y, dotR * 3);
+      halo.addColorStop(0, `rgba(232,230,240,${(dotA * 0.8).toFixed(3)})`);
+      halo.addColorStop(1, "rgba(232,230,240,0)");
+      ctx.fillStyle = halo;
+      ctx.beginPath(); ctx.arc(b.x, y, dotR * 3, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = `rgba(232,230,240,${dotA.toFixed(3)})`;
+      ctx.beginPath(); ctx.arc(b.x, y, dotR, 0, Math.PI * 2); ctx.fill();
     }
   });
 }
