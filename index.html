@@ -767,11 +767,25 @@ const ModeIso25D = {
   },
 };
 
+/* ----- 3D 辉光辅助：Canvas 径向渐变 Sprite（加色混合 = 真"发光"）----- */
+function makeGlowSprite(T, size, inner, outer) {
+  const cv = document.createElement("canvas"); cv.width = cv.height = 128;
+  const c = cv.getContext("2d");
+  const g = c.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, inner); g.addColorStop(0.18, outer); g.addColorStop(1, "rgba(207,214,255,0)");
+  c.fillStyle = g; c.fillRect(0, 0, 128, 128);
+  const tex = new T.CanvasTexture(cv);
+  const mat = new T.SpriteMaterial({ map: tex, transparent: true, blending: T.AdditiveBlending, depthWrite: false });
+  const sp = new T.Sprite(mat);
+  sp.scale.set(size, size, 1);
+  return sp;
+}
 /* ----- IDimensionMode：3D（章三《深度》，Three.js 真 3D 奇观）----- */
 const Mode3D = {
   scene: null, camera: null, renderer: null,
   playerMesh: null, goalMesh: null, waveMesh: null,
   worldAxis: null, lightOrb: null, distantMesh: null,
+  lightOrbGlow: null, playerGlow: null, goalGlow: null,
   _fallback: false,
   get ready() { return !!(window.THREE && this.renderer); },
   enter() { if (!window.THREE) { this._fallback = true; return; } this._initThree(); },
@@ -786,33 +800,50 @@ const Mode3D = {
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       this.renderer.setSize(Render.w, Render.h);
       this.renderer.setClearColor(0x0b0b10, 1);
+      // 场景雾：远处淡入黑暗，深度即神异（不可穷尽）
+      this.scene.fog = new T.FogExp2(0x0b0b10, 0.0013);
 
       const grid = new T.GridHelper(720, 24, 0x8f96c9, 0x23233a);
       grid.position.set(280, 0, 80);
       this.scene.add(grid);
 
-      // 世界轴：望不到头的坐标轴（尺度反差 = 崇高，坐标宇宙的脊柱）
-      this.worldAxis = new T.Mesh(new T.BoxGeometry(1.6, 900, 1.6), new T.MeshBasicMaterial({ color: 0xcfd6ff, transparent: true, opacity: 0.38 }));
-      this.worldAxis.position.set(280, 450, 80);
+      // 深度轴：沿 z 轴延伸到雾中的坐标轴（深度 = 走向无限）
+      this.worldAxis = new T.Mesh(new T.BoxGeometry(4, 1.6, 560), new T.MeshBasicMaterial({ color: 0xcfd6ff, transparent: true, opacity: 0.5 }));
+      this.worldAxis.position.set(240, 0.8, -160);
       this.scene.add(this.worldAxis);
-      // 轴顶的一圈光环（"轴"的端点，遥不可及）
-      const axisHalo = new T.Mesh(new T.TorusGeometry(10, 0.8, 8, 40), new T.MeshBasicMaterial({ color: 0xcfd6ff, transparent: true, opacity: 0.7 }));
-      axisHalo.position.set(280, 898, 80);
-      axisHalo.rotation.x = Math.PI / 2;
-      this.scene.add(axisHalo);
+      // 沿深度轴的刻度点：每 70 单位一颗微光，越远越隐入雾
+      const tickGeo = new T.SphereGeometry(2.4, 8, 8);
+      const tickMat = new T.MeshBasicMaterial({ color: 0xcfd6ff, transparent: true, opacity: 0.6 });
+      for (let z = 110; z >= -420; z -= 70) {
+        const tick = new T.Mesh(tickGeo, tickMat);
+        tick.position.set(240, 2.4, z);
+        this.scene.add(tick);
+      }
 
-      // 神性光源：高悬的光点（单一光源，神性）——会呼吸
-      this.lightOrb = new T.Mesh(new T.SphereGeometry(7, 20, 20), new T.MeshBasicMaterial({ color: 0xffffff }));
-      this.lightOrb.position.set(280, 330, 80);
+      // 神性光源：悬在深度轴上方的一团光，引导你走向深处——会呼吸
+      this.lightOrb = new T.Mesh(new T.SphereGeometry(6, 20, 20), new T.MeshBasicMaterial({ color: 0xffffff }));
+      this.lightOrb.position.set(240, 90, -120);
       this.scene.add(this.lightOrb);
-      // 从光点垂直投下的光柱
-      const lightBeam = new T.Mesh(new T.PlaneGeometry(70, 330), new T.MeshBasicMaterial({ color: 0xcfd6ff, transparent: true, opacity: 0.07, side: T.DoubleSide, depthWrite: false }));
-      lightBeam.position.set(280, 165, 80);
-      this.scene.add(lightBeam);
+      // 辉光光晕：让光点真的"发光"（加色混合）
+      this.lightOrbGlow = makeGlowSprite(T, 110, "rgba(255,255,255,0.95)", "rgba(207,214,255,0.55)");
+      this.lightOrbGlow.position.set(240, 90, -120);
+      this.scene.add(this.lightOrbGlow);
+      // 地面光斑：光点投在深度轴上的光（平放加色辉光）
+      const spotCv = document.createElement("canvas"); spotCv.width = spotCv.height = 128;
+      const spotC = spotCv.getContext("2d");
+      const spotG = spotC.createRadialGradient(64, 64, 0, 64, 64, 64);
+      spotG.addColorStop(0, "rgba(232,230,240,0.7)");
+      spotG.addColorStop(0.45, "rgba(207,214,255,0.22)");
+      spotG.addColorStop(1, "rgba(207,214,255,0)");
+      spotC.fillStyle = spotG; spotC.fillRect(0, 0, 128, 128);
+      const spot = new T.Mesh(new T.PlaneGeometry(170, 170), new T.MeshBasicMaterial({ map: new T.CanvasTexture(spotCv), transparent: true, depthWrite: false, blending: T.AdditiveBlending }));
+      spot.rotation.x = -Math.PI / 2;
+      spot.position.set(240, 0.5, -120);
+      this.scene.add(spot);
 
       // 远处半隐巨构（遮蔽/半隐 = 神异：不可直视的庞然）
-      this.distantMesh = new T.Mesh(new T.IcosahedronGeometry(150, 0), new T.MeshBasicMaterial({ color: 0x8f96c9, wireframe: true, transparent: true, opacity: 0.10 }));
-      this.distantMesh.position.set(560, 150, -260);
+      this.distantMesh = new T.Mesh(new T.IcosahedronGeometry(130, 0), new T.MeshBasicMaterial({ color: 0x8f96c9, wireframe: true, transparent: true, opacity: 0.12 }));
+      this.distantMesh.position.set(430, 90, -340);
       this.scene.add(this.distantMesh);
 
       const boxGeo = new T.BoxGeometry(1, 1, 1);
@@ -825,10 +856,18 @@ const Mode3D = {
 
       this.playerMesh = new T.Mesh(new T.BoxGeometry(12, 24, 12), new T.MeshBasicMaterial({ color: 0xe8e6f0 }));
       this.scene.add(this.playerMesh);
+      // 玩家光晕（光之人形：主角=光源）
+      this.playerGlow = makeGlowSprite(T, 60, "rgba(255,255,255,0.9)", "rgba(207,214,255,0.42)");
+      this.playerGlow.position.set(World.player.x, 12, World.player.z);
+      this.scene.add(this.playerGlow);
 
       this.goalMesh = new T.Mesh(new T.SphereGeometry(12, 16, 16), new T.MeshBasicMaterial({ color: 0xcfd6ff, wireframe: true }));
       this.goalMesh.position.set(World.c2.goal.x, 20, World.c2.goal.z);
       this.scene.add(this.goalMesh);
+      // 目标辉光（深度之门，呼吸）
+      this.goalGlow = makeGlowSprite(T, 70, "rgba(255,255,255,0.85)", "rgba(207,214,255,0.4)");
+      this.goalGlow.position.set(World.c2.goal.x, 20, World.c2.goal.z);
+      this.scene.add(this.goalGlow);
 
       this.waveMesh = new T.Mesh(new T.PlaneGeometry(760, 240), new T.MeshBasicMaterial({ color: 0xcfd6ff, transparent: true, opacity: 0.25, side: T.DoubleSide }));
       this.scene.add(this.waveMesh);
@@ -843,10 +882,12 @@ const Mode3D = {
     stepPlayerPhysics(dt, Input.x(), Input.z(), Input.jumpHeld(), 0);
     this._updateChapter3(dt);
     this.playerMesh.position.set(p.x, p.y + 12, p.z);
+    if (this.playerGlow) { this.playerGlow.position.set(p.x, p.y + 12, p.z); const ps = 1 + Math.sin(performance.now() / 1000 * 2) * 0.15; this.playerGlow.scale.set(60 * ps, 60 * ps, 1); }
     this.waveMesh.position.set(280, 120, World.c2.fold.z);
     this.goalMesh.rotation.y += dt * 1.5;
-    // 神性光源呼吸 + 远处巨构缓慢旋转
-    if (this.lightOrb) { const s = 1 + Math.sin(performance.now() / 1000 * 1.6) * 0.18; this.lightOrb.scale.setScalar(s); }
+    if (this.goalGlow) { const gs = 1 + Math.sin(performance.now() / 1000 * 2.4) * 0.22; this.goalGlow.scale.set(70 * gs, 70 * gs, 1); }
+    // 神性光源呼吸（本体 + 辉光同步）+ 远处巨构缓慢旋转
+    if (this.lightOrb) { const s = 1 + Math.sin(performance.now() / 1000 * 1.6) * 0.18; this.lightOrb.scale.setScalar(s); if (this.lightOrbGlow) { const g = 110 * s; this.lightOrbGlow.scale.set(g, g, 1); } }
     if (this.distantMesh) { this.distantMesh.rotation.y += dt * 0.08; this.distantMesh.rotation.x += dt * 0.03; }
   },
   _updateChapter3(dt) {
