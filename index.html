@@ -67,6 +67,55 @@
   #touch .fns .tbtn { width: 46px; height: 46px; font-size: 12px; }
   #touch .dims { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; gap: 6px; }
   #touch .dims .tbtn { width: 42px; height: 42px; border-radius: 8px; font-size: 12px; }
+
+  /* ---- 启动页 ---- */
+  #boot {
+    position: fixed; inset: 0; z-index: 40;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(ellipse at center, #14141f 0%, #0b0b10 72%);
+    transition: opacity 0.7s ease;
+  }
+  #boot.hidden { opacity: 0; pointer-events: none; }
+  #boot .boot-inner { text-align: center; padding: 0 24px; }
+  #boot h1 {
+    font-family: 'Kaiti SC','STKaiti','Songti SC','STSong','SimSun',serif;
+    font-size: 68px; font-weight: 400; letter-spacing: 14px; color: var(--ink);
+    text-shadow: 0 0 44px rgba(207, 214, 255, 0.55);
+    margin: 0 0 18px; animation: boot-breathe 5s ease-in-out infinite;
+  }
+  @keyframes boot-breathe { 0%, 100% { text-shadow: 0 0 28px rgba(207,214,255,0.35); } 50% { text-shadow: 0 0 56px rgba(207,214,255,0.7); } }
+  #boot .sub { color: var(--dim); font-size: 15px; letter-spacing: 4px; margin-bottom: 8px; }
+  #boot .tag { color: rgba(207, 214, 255, 0.5); font-size: 13px; letter-spacing: 2px; margin-bottom: 44px; }
+  #boot .boot-btns { display: flex; gap: 14px; justify-content: center; }
+  #boot .boot-btns button {
+    font-family: inherit; font-size: 15px; letter-spacing: 3px;
+    padding: 12px 34px; cursor: pointer;
+    border-radius: 6px; color: var(--ink);
+    background: rgba(207, 214, 255, 0.10);
+    border: 1px solid rgba(207, 214, 255, 0.35);
+    transition: background 0.2s ease;
+  }
+  #boot .boot-btns button:hover { background: rgba(207, 214, 255, 0.2); }
+  #boot .boot-btns button.primary { background: rgba(207, 214, 255, 0.22); border-color: var(--accent); }
+
+  /* ---- 设置面板 ---- */
+  #settings {
+    position: fixed; inset: 0; z-index: 45;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(8, 8, 12, 0.7); backdrop-filter: blur(4px);
+  }
+  #settings.hidden { display: none; }
+  #settings .panel {
+    width: min(92vw, 360px); padding: 26px 24px;
+    background: rgba(14, 14, 22, 0.96);
+    border: 1px solid rgba(207, 214, 255, 0.22); border-radius: 10px;
+  }
+  #settings h2 { font-size: 15px; letter-spacing: 4px; color: var(--accent); font-weight: 600; margin: 0 0 18px; }
+  #settings .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0; font-size: 13px; color: var(--dim); }
+  #settings input[type="range"] { flex: 1; accent-color: #cfd6ff; }
+  #settings input[type="checkbox"] { accent-color: #cfd6ff; }
+  #settings .row b { color: var(--ink); font-weight: 400; min-width: 40px; text-align: right; }
+  #settings .close { display: block; width: 100%; margin-top: 20px; padding: 10px; font-family: inherit; font-size: 13px; letter-spacing: 3px; color: var(--ink); background: rgba(207,214,255,0.12); border: 1px solid rgba(207,214,255,0.3); border-radius: 6px; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -89,6 +138,28 @@
     <button class="tbtn" id="wminus">W−</button>
     <button class="tbtn" id="wplus">W＋</button>
     <button class="tbtn" id="slow">慢</button>
+    <button class="tbtn" id="t-set">设</button>
+  </div>
+</div>
+<div id="boot">
+  <div class="boot-inner">
+    <h1>降维</h1>
+    <p class="sub">FLATLAND · 你在场，世界就显现</p>
+    <p class="tag">你离开，世界就隐没</p>
+    <div class="boot-btns">
+      <button class="primary" id="boot-enter">进入</button>
+      <button id="boot-settings">设置</button>
+    </div>
+  </div>
+</div>
+<div id="settings" class="hidden">
+  <div class="panel">
+    <h2>设置</h2>
+    <div class="row"><span>音量</span><input type="range" id="set-vol" min="0" max="1" step="0.05"><b id="set-vol-val">85%</b></div>
+    <div class="row"><span>全屏</span><input type="checkbox" id="set-fullscreen"></div>
+    <div class="row"><span>高性能模式</span><input type="checkbox" id="set-quality"></div>
+    <div class="row"><span>调试面板</span><input type="checkbox" id="set-debug"></div>
+    <button class="close" id="set-close">关闭</button>
   </div>
 </div>
 
@@ -120,6 +191,7 @@ const Input = {
   keys: {},
   mouse: { x: 0, y: 0, moved: false },
   vx: 0, vz: 0, virtualJump: false,   // 触屏虚拟输入（摇杆 + 按钮）
+  padVx: 0, padVz: 0, padJump: false, // 手柄输入（左摇杆 + A 键）
   init() {
     this.mouse.x = window.innerWidth / 2; this.mouse.y = window.innerHeight / 2;
     window.addEventListener("keydown", (e) => {
@@ -134,6 +206,7 @@ const Input = {
   _handleKey(k) {
     if (AXIS.Audio) AXIS.Audio.ensure();
     if (k === "l") AXIS.Time.toggleSlowMotion();
+    if (k === "escape" || k === "p") { if (typeof Settings !== "undefined") Settings.open(); return; }
     if (k === "1") AXIS.DimensionManager.switchTo("2d");
     if (k === "2") AXIS.DimensionManager.switchTo("iso2.5d");
     if (k === "3") AXIS.DimensionManager.switchTo("3d");
@@ -155,18 +228,18 @@ const Input = {
     ]);
   },
   x() {
-    let v = this.vx;
+    let v = this.vx + this.padVx;
     if (this.keys["arrowleft"] || this.keys["a"]) v -= 1;
     if (this.keys["arrowright"] || this.keys["d"]) v += 1;
     return U.clamp(v, -1, 1);
   },
   z() {
-    let v = this.vz;
+    let v = this.vz + this.padVz;
     if (this.keys["arrowup"] || this.keys["w"]) v -= 1;
     if (this.keys["arrowdown"] || this.keys["s"]) v += 1;
     return U.clamp(v, -1, 1);
   },
-  jumpHeld() { return !!(this.virtualJump || this.keys[" "] || this.keys["j"]); },
+  jumpHeld() { return !!(this.virtualJump || this.padJump || this.keys[" "] || this.keys["j"]); },
 };
 
 /* ---------------------------------------------------------------------
@@ -220,6 +293,7 @@ const TouchControls = {
     document.getElementById("wminus").addEventListener("pointerdown", (e) => { e.preventDefault(); Input._shiftSlice(-1); });
     document.getElementById("wplus").addEventListener("pointerdown", (e) => { e.preventDefault(); Input._shiftSlice(1); });
     document.getElementById("slow").addEventListener("pointerdown", (e) => { e.preventDefault(); AXIS.Time.toggleSlowMotion(); });
+    document.getElementById("t-set").addEventListener("pointerdown", (e) => { e.preventDefault(); if (AXIS.Settings) AXIS.Settings.open(); });
 
     document.querySelectorAll("#touch .dims .tbtn").forEach((b) => {
       b.addEventListener("pointerdown", (e) => {
@@ -245,6 +319,123 @@ const TouchControls = {
     document.querySelectorAll("#touch .dims .tbtn").forEach((b) => {
       b.classList.toggle("active", b.dataset.dim === cur);
     });
+  },
+};
+
+/* ---------------------------------------------------------------------
+ * Boot —— 启动页
+ * ------------------------------------------------------------------- */
+const Boot = {
+  skip: false,
+  el: null,
+  visible() { return this.el && !this.el.classList.contains("hidden"); },
+  init() {
+    this.el = document.getElementById("boot");
+    this.skip = /skip/.test(location.hash || "");
+    document.getElementById("boot-enter").addEventListener("click", () => this.enter());
+    document.getElementById("boot-settings").addEventListener("click", () => { AXIS.Audio && AXIS.Audio.ensure(); Settings.open(); });
+    if (this.skip) this.bypass();
+  },
+  enter() {
+    AXIS.Audio && AXIS.Audio.ensure();
+    this.hide();
+    if (!this.skip) Intro.start();
+  },
+  hide() { this.el.classList.add("hidden"); },
+  bypass() {
+    this.hide();
+    Intro.active = false;
+    AXIS.Audio && AXIS.Audio.ensure();
+  },
+};
+
+/* ---------------------------------------------------------------------
+ * Settings —— 设置（音量 / 全屏 / 高性能 / 调试）
+ * ------------------------------------------------------------------- */
+const Settings = {
+  data: { vol: 0.85, fullscreen: false, quality: false, debug: true },
+  KEY: "axis.settings",
+  el: null,
+  init() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(this.KEY) || "{}");
+      Object.assign(this.data, saved);
+    } catch (e) {}
+    this.el = document.getElementById("settings");
+    this._bind();
+    this.apply();
+  },
+  _bind() {
+    const vol = document.getElementById("set-vol");
+    const volVal = document.getElementById("set-vol-val");
+    const fs = document.getElementById("set-fullscreen");
+    const q = document.getElementById("set-quality");
+    const dbg = document.getElementById("set-debug");
+    vol.addEventListener("input", () => { this.data.vol = parseFloat(vol.value); this.apply(); volVal.textContent = Math.round(vol.value * 100) + "%"; this.save(); });
+    fs.addEventListener("change", () => { this.data.fullscreen = fs.checked; this.apply(); this.save(); });
+    q.addEventListener("change", () => { this.data.quality = q.checked; this.apply(); this.save(); });
+    dbg.addEventListener("change", () => { this.data.debug = dbg.checked; this.apply(); this.save(); });
+    document.getElementById("set-close").addEventListener("click", () => this.close());
+    this.el.addEventListener("click", (e) => { if (e.target === this.el) this.close(); });
+  },
+  apply() {
+    if (AXIS.Audio && AXIS.Audio.master) AXIS.Audio.master.gain.value = this.data.vol;
+    this._toggleFullscreen(this.data.fullscreen);
+    document.getElementById("debug").style.display = this.data.debug ? "" : "none";
+    document.body.classList.toggle("lowq", this.data.quality);
+  },
+  _toggleFullscreen(on) {
+    const isFs = !!document.fullscreenElement;
+    if (on && !isFs) { const d = document.documentElement; if (d.requestFullscreen) d.requestFullscreen().catch(() => {}); }
+    else if (!on && isFs) { if (document.exitFullscreen) document.exitFullscreen().catch(() => {}); }
+  },
+  open() {
+    this.el.classList.remove("hidden");
+    document.getElementById("set-vol").value = String(this.data.vol);
+    document.getElementById("set-vol-val").textContent = Math.round(this.data.vol * 100) + "%";
+    document.getElementById("set-fullscreen").checked = this.data.fullscreen;
+    document.getElementById("set-quality").checked = this.data.quality;
+    document.getElementById("set-debug").checked = this.data.debug;
+  },
+  close() { this.el.classList.add("hidden"); },
+  save() { try { localStorage.setItem(this.KEY, JSON.stringify(this.data)); } catch (e) {} },
+};
+
+/* ---------------------------------------------------------------------
+ * Gamepad —— 手柄适配（Xbox 标准布局）
+ * ------------------------------------------------------------------- */
+const Gamepad = {
+  connected: false,
+  prev: [],
+  init() {
+    window.addEventListener("gamepadconnected", () => { this.connected = true; this.prev = []; });
+    window.addEventListener("gamepaddisconnected", () => { this.connected = false; });
+  },
+  update() {
+    if (Boot.visible()) return;
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const pad = pads && pads[0];
+    if (!pad) { this.connected = false; return; }
+    this.connected = true;
+    const dead = (v) => (Math.abs(v) < 0.2 ? 0 : v);
+    Input.padVx = dead(pad.axes[0] || 0);
+    Input.padVz = dead(pad.axes[1] || 0);
+    Input.padJump = !!(pad.buttons[0] && pad.buttons[0].pressed);
+    const b = pad.buttons.map((x) => x.pressed);
+    this._edge(b, 4, () => Input._shiftSlice(-1));   // LB → W−
+    this._edge(b, 5, () => Input._shiftSlice(1));    // RB → W＋
+    this._edge(b, 1, () => AXIS.Time.toggleSlowMotion()); // B → 慢动作
+    this._edge(b, 8, () => this._cycleDim());        // Select → 切维度
+    this._edge(b, 9, () => { AXIS.Audio && AXIS.Audio.ensure(); Settings.open(); }); // Start → 设置
+    this.prev = b;
+  },
+  _edge(cur, idx, fn) {
+    if (cur[idx] && !this.prev[idx]) fn();
+  },
+  _cycleDim() {
+    const order = ["2d", "iso2.5d", "3d", "slice4d", "echo"];
+    const i = order.indexOf(AXIS.DimensionManager.currentId());
+    AXIS.DimensionManager.switchTo(order[(i + 1) % order.length]);
   },
 };
 
@@ -995,7 +1186,8 @@ Director.effects.particles = () => ({
   t: 0, duration: 1.6, parts: [], color: "207,214,255",
   start(p) {
     this.t = 0; this.parts = [];
-    const count = (p && p.count) || 40;
+    let count = (p && p.count) || 40;
+    if (document.body.classList.contains("lowq")) count = Math.max(8, Math.ceil(count / 2));
     this.color = (p && p.color) || "207,214,255";
     const sx = (p && p.x != null) ? p.x : Render.w / 2;
     const sy = (p && p.y != null) ? p.y : Render.h / 2;
@@ -1100,14 +1292,19 @@ const Atmosphere = {
   },
   draw(ctx) {
     const w = Render.w, h = Render.h, t = U.now();
-    for (const s of this.stars) {
+    const lowq = document.body.classList.contains("lowq");
+    for (let i = 0; i < this.stars.length; i++) {
+      if (lowq && i % 2) continue;
+      const s = this.stars[i];
       const px = (s.x + Math.sin(t * s.sp + s.ph) * 0.008) * w;
       const py = (s.y + Math.cos(t * s.sp * 0.8 + s.ph) * 0.008) * h;
       const tw = 0.5 + 0.5 * Math.sin(t * 0.5 + s.ph);
       ctx.fillStyle = `rgba(207,214,255,${(s.a * (0.35 + 0.65 * tw)).toFixed(3)})`;
       ctx.beginPath(); ctx.arc(px, py, s.r, 0, Math.PI * 2); ctx.fill();
     }
-    for (const d of this.dust) {
+    for (let i = 0; i < this.dust.length; i++) {
+      if (lowq && i % 2) continue;
+      const d = this.dust[i];
       const px = (d.x + Math.sin(t * d.sp + d.ph) * 0.02) * w;
       const py = (d.y + Math.cos(t * d.sp * 0.7 + d.ph) * 0.02) * h;
       const tw = 0.5 + 0.5 * Math.sin(t * 0.4 + d.ph);
@@ -1148,7 +1345,7 @@ const Presence = {
  * Intro —— 序章（打开即神启，约 10 秒，可跳过）
  * ------------------------------------------------------------------- */
 const Intro = {
-  active: true,
+  active: false,
   t: 0,
   duration: 12.5,
   stars: [],
@@ -1370,6 +1567,8 @@ const Loop = {
     const raw = (now - this.last) / 1000; this.last = now;
     const dt = Math.min(raw, 0.05);
     const scaled = dt * AXIS.Time.timeScale;
+
+    Gamepad.update();
 
     if (Intro.active) {
       Intro.update(dt);
@@ -2100,6 +2299,7 @@ const Debug = {
       <button data-fx="chime">演出 · 钟声</button>
       <hr class="sep">
       <button data-reset>重置</button>
+      <button data-settings>设置</button>
     `;
     this.el.addEventListener("click", (e) => {
       const b = e.target.closest("button"); if (!b) return;
@@ -2107,6 +2307,7 @@ const Debug = {
       if (b.dataset.dim) AXIS.DimensionManager.switchTo(b.dataset.dim);
       if (b.dataset.fx) this._triggerFx(b.dataset.fx);
       if (b.dataset.reset) { AXIS.World.resetAll(); AXIS.Director.stopAll(); }
+      if (b.dataset.settings) { AXIS.Settings.open(); }
     });
   },
   _triggerFx(fx) {
@@ -2147,6 +2348,7 @@ AXIS.Input = Input; AXIS.Time = Time; AXIS.World = World; AXIS.DimensionManager 
 AXIS.Director = Director; AXIS.Audio = Audio; AXIS.Presence = Presence; AXIS.Loop = Loop;
 AXIS.Debug = Debug; AXIS.Intro = Intro; AXIS.Progress = Progress; AXIS.Atmosphere = Atmosphere;
 AXIS.TouchControls = TouchControls;
+AXIS.Boot = Boot; AXIS.Settings = Settings; AXIS.Gamepad = Gamepad;
 
 DimensionManager.register("2d", Mode2D);
 DimensionManager.register("iso2.5d", ModeIso25D);
@@ -2157,8 +2359,9 @@ DimensionManager.register("echo", ModeEcho);
 Render.init(); Input.init(); Presence.init(); Debug.init(); Atmosphere.init(); TouchControls.init(); World.resetAll();
 const initialMode = ((location.hash || "").match(/mode=([\w.]+)/) || [])[1];
 DimensionManager.switchTo(initialMode && DimensionManager.modes[initialMode] ? initialMode : "2d", true);
-const skipIntro = /skip/.test(location.hash || "");
-if (!skipIntro) Intro.start(); else Intro.active = false;
+Settings.init();
+Gamepad.init();
+Boot.init();
 Loop.start();
 </script>
 </body>
