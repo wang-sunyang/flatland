@@ -434,7 +434,7 @@ const ModeIso25D = {
 
     drawIsoGround(ctx, cx, cy);
     items.forEach((it) => {
-      if (it.type === "pillar") drawPillar(ctx, cx, cy, it.col);
+      if (it.type === "pillar") drawPillar(ctx, cx, cy, it.col, c2.fold);
       else if (it.type === "player") drawPlayerIso(ctx, cx, cy);
       else if (it.type === "goal") drawGoal(ctx, cx, cy, c2.goal);
     });
@@ -1489,17 +1489,42 @@ function drawIsoGround(ctx, cx, cy) {
     const a = iso(cx, cy, b.xMin, 0, z), c = iso(cx, cy, b.xMax, 0, z);
     ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(c.sx, c.sy); ctx.stroke();
   }
+
+  // 原点：坐标宇宙的"零"，一道极淡十字 + 中心微光
+  const o = iso(cx, cy, 0, 0, 0);
+  ctx.strokeStyle = "rgba(207,214,255,0.14)"; ctx.lineWidth = 1;
+  const oxA = iso(cx, cy, b.xMin, 0, 0), oxB = iso(cx, cy, b.xMax, 0, 0);
+  ctx.beginPath(); ctx.moveTo(oxA.sx, oxA.sy); ctx.lineTo(oxB.sx, oxB.sy); ctx.stroke();
+  const ozA = iso(cx, cy, 0, 0, b.zMin), ozB = iso(cx, cy, 0, 0, b.zMax);
+  ctx.beginPath(); ctx.moveTo(ozA.sx, ozA.sy); ctx.lineTo(ozB.sx, ozB.sy); ctx.stroke();
+  const og = ctx.createRadialGradient(o.sx, o.sy, 0, o.sx, o.sy, 10);
+  og.addColorStop(0, "rgba(207,214,255,0.3)");
+  og.addColorStop(1, "rgba(207,214,255,0)");
+  ctx.fillStyle = og;
+  ctx.beginPath(); ctx.arc(o.sx, o.sy, 10, 0, Math.PI * 2); ctx.fill();
 }
 function iso(cx, cy, x, y, z) {
   return { sx: cx + (x - z) * Math.cos(U.DEG30), sy: cy + (x + z) * Math.sin(U.DEG30) - y };
 }
-function drawPillar(ctx, cx, cy, col) {
+function drawPillar(ctx, cx, cy, col, fold) {
   const hw = col.w / 2, hd = col.d / 2;
+
+  // 折叠压扁：光墙扫过，柱子被压进平面——"降维"的具象
+  // crush = 0 未折叠（直立），1 已完全压平（只剩地面一道淡线）
+  let crush = 0;
+  if (fold) {
+    crush = U.clamp((col.z - fold.z) / col.d, 0, 1);
+    const s = crush * crush * (3 - 2 * crush); // smoothstep 过渡
+    crush = s;
+  }
+  const hh = Math.max(4, col.h * (1 - crush * 0.94)); // 压扁后留 4px 的"线"
+  const bright = 1 - crush * 0.62;                    // 失去深度 = 失去光
+
   const top = [
-    iso(cx, cy, col.x - hw, col.h, col.z - hd),
-    iso(cx, cy, col.x + hw, col.h, col.z - hd),
-    iso(cx, cy, col.x + hw, col.h, col.z + hd),
-    iso(cx, cy, col.x - hw, col.h, col.z + hd),
+    iso(cx, cy, col.x - hw, hh, col.z - hd),
+    iso(cx, cy, col.x + hw, hh, col.z - hd),
+    iso(cx, cy, col.x + hw, hh, col.z + hd),
+    iso(cx, cy, col.x - hw, hh, col.z + hd),
   ];
   const bot = [
     iso(cx, cy, col.x - hw, 0, col.z - hd),
@@ -1507,14 +1532,41 @@ function drawPillar(ctx, cx, cy, col) {
     iso(cx, cy, col.x + hw, 0, col.z + hd),
     iso(cx, cy, col.x - hw, 0, col.z + hd),
   ];
-  ctx.fillStyle = "rgba(207,214,255,0.20)";
+
+  // 底部柔和投影（等距阴影，增强立体感）
+  const sh = iso(cx, cy, col.x, 0, col.z);
+  const shadow = ctx.createRadialGradient(sh.sx, sh.sy, 0, sh.sx, sh.sy, hw * 1.7);
+  shadow.addColorStop(0, `rgba(0,0,0,${(0.32 * (1 - crush * 0.5)).toFixed(3)})`);
+  shadow.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = shadow;
+  ctx.beginPath(); ctx.arc(sh.sx, sh.sy, hw * 1.7, 0, Math.PI * 2); ctx.fill();
+
+  // 顶面（受神性光源照射，最亮）
+  ctx.fillStyle = `rgba(216,224,255,${(0.34 * bright).toFixed(3)})`;
   ctx.beginPath(); ctx.moveTo(top[0].sx, top[0].sy); top.forEach((t) => ctx.lineTo(t.sx, t.sy)); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = "rgba(207,214,255,0.10)";
+  // 右侧面（次亮）
+  ctx.fillStyle = `rgba(207,214,255,${(0.16 * bright).toFixed(3)})`;
   ctx.beginPath(); ctx.moveTo(top[1].sx, top[1].sy); ctx.lineTo(top[2].sx, top[2].sy); ctx.lineTo(bot[2].sx, bot[2].sy); ctx.lineTo(bot[1].sx, bot[1].sy); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = "rgba(207,214,255,0.06)";
+  // 左侧面（背光，最暗）
+  ctx.fillStyle = `rgba(160,168,220,${(0.10 * bright).toFixed(3)})`;
   ctx.beginPath(); ctx.moveTo(top[2].sx, top[2].sy); ctx.lineTo(top[3].sx, top[3].sy); ctx.lineTo(bot[3].sx, bot[3].sy); ctx.lineTo(bot[2].sx, bot[2].sy); ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = "rgba(207,214,255,0.3)"; ctx.lineWidth = 1;
+  // 顶面描边
+  ctx.strokeStyle = `rgba(207,214,255,${(0.3 * bright).toFixed(3)})`; ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(top[0].sx, top[0].sy); top.forEach((t) => ctx.lineTo(t.sx, t.sy)); ctx.closePath(); ctx.stroke();
+
+  // 顶部光点：未折叠时呼吸，被压扁后熄灭（"原点"的遥相呼应）
+  const dotA = (1 - crush) * (0.5 + 0.3 * Math.sin(performance.now() / 1000 * 2 + col.x * 0.3));
+  if (dotA > 0.02) {
+    const tx = top[0].sx, ty = top[0].sy;
+    const haloR = 12 + Math.sin(performance.now() / 1000 * 2 + col.x) * 4;
+    const halo = ctx.createRadialGradient(tx, ty, 0, tx, ty, haloR);
+    halo.addColorStop(0, `rgba(232,230,240,${(dotA * 0.7).toFixed(3)})`);
+    halo.addColorStop(1, "rgba(232,230,240,0)");
+    ctx.fillStyle = halo;
+    ctx.beginPath(); ctx.arc(tx, ty, haloR, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = `rgba(232,230,240,${dotA.toFixed(3)})`;
+    ctx.beginPath(); ctx.arc(tx, ty, 2.2, 0, Math.PI * 2); ctx.fill();
+  }
 }
 function drawPlayerIso(ctx, cx, cy) {
   const p = World.player;
@@ -1536,11 +1588,29 @@ function drawPlayerIso(ctx, cx, cy) {
 }
 function drawGoal(ctx, cx, cy, goal) {
   const s = iso(cx, cy, goal.x, 0, goal.z);
-  const pulse = Math.sin(performance.now() / 1000 * 3) * 4;
-  ctx.strokeStyle = "rgba(207,214,255,0.8)"; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.arc(s.sx, s.sy - 20, 14 + pulse, 0, Math.PI * 2); ctx.stroke();
-  ctx.fillStyle = "rgba(207,214,255,0.7)"; ctx.font = "11px monospace"; ctx.textAlign = "center";
-  ctx.fillText("裂隙", s.sx, s.sy - 44);
+  const gx = s.sx, gy = s.sy - 20;
+  const now = performance.now();
+  const breathe = Math.sin(now / 1000 * 2.4) * 0.5 + 0.5;
+  // 光晕
+  const halo = 30 + breathe * 16;
+  const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, halo);
+  g.addColorStop(0, "rgba(207,214,255,0.30)");
+  g.addColorStop(1, "rgba(207,214,255,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(gx, gy, halo, 0, Math.PI * 2); ctx.fill();
+  // 三层同心涟漪（裂缝正在张开）
+  for (let i = 0; i < 3; i++) {
+    const r = 12 + i * 9 + Math.sin(now / 1000 * 3 + i * 1.9) * 3;
+    ctx.strokeStyle = `rgba(207,214,255,${(0.75 - i * 0.18).toFixed(3)})`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(gx, gy, r, 0, Math.PI * 2); ctx.stroke();
+  }
+  // 中心光点
+  ctx.fillStyle = "rgba(232,230,240,0.9)";
+  ctx.beginPath(); ctx.arc(gx, gy, 2.6 + breathe * 1.4, 0, Math.PI * 2); ctx.fill();
+  // 文字（衬线，克制）
+  ctx.fillStyle = "rgba(207,214,255,0.85)"; ctx.font = "13px 'Songti SC','STSong','SimSun',serif"; ctx.textAlign = "center";
+  ctx.fillText("裂隙", gx, gy - 50);
 }
 function drawFoldWave(ctx, cx, cy, fold) {
   const b = World.bounds;
