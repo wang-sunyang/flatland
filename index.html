@@ -40,7 +40,8 @@
   #debug button:hover { background: rgba(207, 214, 255, 0.18); }
   #debug button.active { background: rgba(207, 214, 255, 0.28); border-color: var(--accent); }
   .hint { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
-    color: var(--dim); font-size: 11px; letter-spacing: 1px; z-index: 9; pointer-events: none; text-align: center; }
+    color: var(--dim); font-size: 11px; letter-spacing: 1px; z-index: 9; pointer-events: none; text-align: center;
+    white-space: nowrap; max-width: 96vw; overflow: hidden; }
   body.intro #debug, body.intro .hint { opacity: 0; pointer-events: none; transition: opacity 0.8s ease; }
 </style>
 </head>
@@ -49,7 +50,7 @@
 <canvas id="stage3d"></canvas>
 <canvas id="overlay"></canvas>
 <div id="debug"></div>
-<div class="hint">1 平面 · 2 裂隙 · 3 深度 · 4 切片 · 5 回响 | 方向键/WASD 移动 · 空格跳跃 · Q/E 切 W | L 慢动作</div>
+<div class="hint">1 平面 · 2 裂隙 · 3 深度 · 4 切片 · 5 回响 | WASD 移动 · 空格跳跃 · Q/E 切 W · L 慢动作</div>
 
 <script>
 "use strict";
@@ -562,10 +563,7 @@ const Mode3D = {
   },
   render(ctx) {
     if (this._fallback || !this.renderer) {
-      if (ctx) {
-        ctx.fillStyle = "rgba(207,214,255,0.35)"; ctx.font = "14px monospace";
-        ctx.fillText("3D 模式需要加载 Three.js（或 WebGL 不可用）", 40, 80);
-      }
+      if (ctx) this._renderFallback2D(ctx);
       return;
     }
     const p = World.player;
@@ -575,6 +573,28 @@ const Mode3D = {
     this.camera.fov = 60 / zoom;
     this.camera.updateProjectionMatrix();
     this.renderer.render(this.scene, this.camera);
+  },
+  // 无 WebGL 时的意境兜底：不黑屏、不只文字，用光点与竖轴隐喻"不可见的深度"
+  _renderFallback2D(ctx) {
+    const w = Render.w, h = Render.h, t = U.now();
+    const cx = w / 2, cy = h / 2;
+    const breathe = Math.sin(t * 1.4) * 0.5 + 0.5;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, 70 + breathe * 34);
+    g.addColorStop(0, "rgba(207,214,255,0.34)");
+    g.addColorStop(0.5, "rgba(207,214,255,0.10)");
+    g.addColorStop(1, "rgba(207,214,255,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(cx, cy, 70 + breathe * 34, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "rgba(207,214,255,0.35)"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(cx, h); ctx.lineTo(cx, 0); ctx.stroke();
+    ctx.fillStyle = `rgba(232,230,240,${(0.7 + breathe * 0.2).toFixed(3)})`;
+    ctx.beginPath(); ctx.arc(cx, cy, 3 + breathe * 2, 0, Math.PI * 2); ctx.fill();
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(207,214,255,0.75)"; ctx.font = "15px 'Songti SC','STSong','SimSun',serif";
+    ctx.fillText("第三章 · 深度", cx, cy - 110);
+    ctx.fillStyle = "rgba(207,214,255,0.45)"; ctx.font = "12px 'Songti SC','STSong','SimSun',serif";
+    ctx.fillText("此设备暂无法展开三维（WebGL 不可用）", cx, cy + 120);
+    ctx.fillText("这里仍有深度，只是暂不可见", cx, cy + 142);
   },
   worldToScreen() { return { sx: Render.w / 2, sy: 240 }; },
 };
@@ -922,6 +942,54 @@ Director.Registry.register("rumble", Director.effects.rumble);
 Director.Registry.register("chime", Director.effects.chime);
 
 /* ---------------------------------------------------------------------
+ * Atmosphere —— 留白星空（非 3D 模式的统一底色：大音希声的冷白星尘）
+ * ------------------------------------------------------------------- */
+const Atmosphere = {
+  stars: [],
+  dust: [],
+  init() {
+    this.stars = [];
+    for (let i = 0; i < 90; i++) {
+      this.stars.push({
+        x: Math.random(), y: Math.random(),
+        r: 0.3 + Math.random() * 1.1,
+        a: 0.03 + Math.random() * 0.16,
+        sp: 0.1 + Math.random() * 0.5,
+        ph: Math.random() * Math.PI * 2,
+      });
+    }
+    // 漂浮微尘：更近、更淡、更慢，暗示"尚未展开"的尘埃
+    this.dust = [];
+    for (let i = 0; i < 26; i++) {
+      this.dust.push({
+        x: Math.random(), y: Math.random(),
+        r: 0.6 + Math.random() * 1.4,
+        a: 0.015 + Math.random() * 0.05,
+        sp: 0.04 + Math.random() * 0.12,
+        ph: Math.random() * Math.PI * 2,
+      });
+    }
+  },
+  draw(ctx) {
+    const w = Render.w, h = Render.h, t = U.now();
+    for (const s of this.stars) {
+      const px = (s.x + Math.sin(t * s.sp + s.ph) * 0.008) * w;
+      const py = (s.y + Math.cos(t * s.sp * 0.8 + s.ph) * 0.008) * h;
+      const tw = 0.5 + 0.5 * Math.sin(t * 0.5 + s.ph);
+      ctx.fillStyle = `rgba(207,214,255,${(s.a * (0.35 + 0.65 * tw)).toFixed(3)})`;
+      ctx.beginPath(); ctx.arc(px, py, s.r, 0, Math.PI * 2); ctx.fill();
+    }
+    for (const d of this.dust) {
+      const px = (d.x + Math.sin(t * d.sp + d.ph) * 0.02) * w;
+      const py = (d.y + Math.cos(t * d.sp * 0.7 + d.ph) * 0.02) * h;
+      const tw = 0.5 + 0.5 * Math.sin(t * 0.4 + d.ph);
+      ctx.fillStyle = `rgba(207,214,255,${(d.a * (0.3 + 0.7 * tw)).toFixed(3)})`;
+      ctx.beginPath(); ctx.arc(px, py, d.r, 0, Math.PI * 2); ctx.fill();
+    }
+  },
+};
+
+/* ---------------------------------------------------------------------
  * Presence —— 在场系统（现实时间回调）
  * ------------------------------------------------------------------- */
 const Presence = {
@@ -1210,6 +1278,7 @@ const Loop = {
       const z = Render.zoom;
       ctx.save();
       ctx.clearRect(0, 0, Render.w, Render.h);
+      Atmosphere.draw(ctx);
       ctx.translate(Render.shake.x, Render.shake.y);
       if (z !== 1) { ctx.translate(Render.w / 2, Render.h / 2); ctx.scale(z, z); ctx.translate(-Render.w / 2, -Render.h / 2); }
       mode.render(ctx);
@@ -1259,9 +1328,12 @@ const Render = {
 
 /* ---- 2D 横版绘制 ---- */
 function drawSky2D(ctx, cam, GROUND) {
-  const g = ctx.createLinearGradient(0, 0, 0, Render.h);
-  g.addColorStop(0, "#0b0b10"); g.addColorStop(1, "#101018");
-  ctx.fillStyle = g; ctx.fillRect(cam, 0, Render.w, Render.h);
+  // 地平线微光：从地面向上渐隐的极淡冷光（留白，让星空透出）
+  const g = ctx.createLinearGradient(0, GROUND, 0, GROUND - 220);
+  g.addColorStop(0, "rgba(207,214,255,0.07)");
+  g.addColorStop(1, "rgba(207,214,255,0)");
+  ctx.fillStyle = g; ctx.fillRect(cam, GROUND - 220, Render.w, 220);
+  // 世界尽头的竖线（坐标宇宙的边界）
   ctx.strokeStyle = "rgba(207,214,255,0.10)"; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.moveTo(2000 + 40 - cam, Render.h); ctx.lineTo(2000 + 40 - cam, 40); ctx.stroke();
 }
@@ -1367,6 +1439,16 @@ function drawPlayer2D(ctx, GROUND) {
   const x = p.x, y = GROUND - p.y;
   const breathe = Math.sin(performance.now() / 1000 * 2) * 1.5;
   const swing = Math.sin(p.walkPhase) * 3;
+
+  // 光之人形：主角是画面里唯一的暖白光源（你在场 = 世界被照亮）
+  const haloR = 30 + breathe * 6;
+  const halo = ctx.createRadialGradient(x, y - p.h * 0.5, 0, x, y - p.h * 0.5, haloR);
+  halo.addColorStop(0, "rgba(232,230,240,0.22)");
+  halo.addColorStop(0.45, "rgba(207,214,255,0.08)");
+  halo.addColorStop(1, "rgba(207,214,255,0)");
+  ctx.fillStyle = halo;
+  ctx.beginPath(); ctx.arc(x, y - p.h * 0.5, haloR, 0, Math.PI * 2); ctx.fill();
+
   ctx.save(); ctx.translate(x, y);
   ctx.fillStyle = "#e8e6f0";
   ctx.fillRect(-p.w / 2 + swing * 0.3, -p.h + breathe, p.w, p.h * 0.6);
@@ -1381,9 +1463,14 @@ function drawPlayer2D(ctx, GROUND) {
 }
 function drawHUD2D(ctx) {
   const c1 = World.c1;
-  ctx.fillStyle = "rgba(232,230,240,0.75)"; ctx.font = "12px monospace"; ctx.textAlign = "left";
-  ctx.fillText(`界碑 ${c1.readCount}/${c1.totalMarkers}`, 16, Render.h - 16);
-  if (c1.cracked) { ctx.fillText("裂缝已出现 —— 世界开始折叠", 16, Render.h - 34); }
+  ctx.textAlign = "left";
+  ctx.fillStyle = "rgba(232,230,240,0.8)";
+  ctx.font = "13px 'Songti SC','STSong','SimSun',serif";
+  ctx.fillText("第一章 · 平面", 16, Render.h - 14);
+  ctx.fillStyle = "rgba(207,214,255,0.6)";
+  ctx.font = "12px 'Songti SC','STSong','SimSun',serif";
+  ctx.fillText(`界碑 ${c1.readCount}/${c1.totalMarkers} · 走向留白，让看不见的显形`, 16, Render.h - 34);
+  if (c1.cracked) { ctx.fillStyle = "rgba(207,214,255,0.9)"; ctx.fillText("裂缝已出现 —— 世界开始折叠", 16, Render.h - 54); }
 }
 
 /* ---- 2.5D 等距绘制 ---- */
@@ -1433,6 +1520,13 @@ function drawPlayerIso(ctx, cx, cy) {
   const p = World.player;
   const s = iso(cx, cy, p.x, p.y, p.z);
   const breathe = Math.sin(performance.now() / 1000 * 2) * 1.5;
+  // 光晕（主角=光源）
+  const haloR = 28 + breathe * 5;
+  const halo = ctx.createRadialGradient(s.sx, s.sy - 14, 0, s.sx, s.sy - 14, haloR);
+  halo.addColorStop(0, "rgba(232,230,240,0.24)");
+  halo.addColorStop(1, "rgba(207,214,255,0)");
+  ctx.fillStyle = halo;
+  ctx.beginPath(); ctx.arc(s.sx, s.sy - 14, haloR, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = "#e8e6f0";
   ctx.beginPath(); ctx.arc(s.sx, s.sy - 20 + breathe, 7, 0, Math.PI * 2); ctx.fill();
   ctx.fillRect(s.sx - 4, s.sy - 18, 8, 22);
@@ -1505,19 +1599,20 @@ function drawHUD25D(ctx) {
   ctx.font = "13px 'Songti SC','STSong','SimSun',serif";
   ctx.fillText("第二章 · 裂隙", 16, Render.h - 14);
   const shielded = c2.pillars.some((col) => Math.abs(p.x - col.x) <= col.w / 2 + 6 && p.z <= col.z);
-  ctx.fillStyle = shielded ? "rgba(140,255,180,0.9)" : "rgba(207,214,255,0.6)";
+  ctx.fillStyle = shielded ? "rgba(180,240,232,0.9)" : "rgba(207,214,255,0.6)";
   ctx.font = "12px 'Songti SC','STSong','SimSun',serif";
   ctx.fillText(shielded ? "被遮蔽 · 安全" : "暴露 · 会被折叠", 16, Render.h - 34);
   if (c2.completed) { ctx.fillStyle = "rgba(207,214,255,0.9)"; ctx.fillText("已抵达裂隙", 16, Render.h - 54); }
 }
 
 /* ---- 四维切片绘制 ---- */
+// W 维度色调：三个切片各有极淡的冷色，切 W = 看见另一种"可能"的颜色
+const WCOLOR = ["207,214,255", "196,202,255", "186,224,244"];
+
 function drawSlice4D(ctx) {
   const c4 = World.c4;
   const p = World.player;
   const proj = ModeSlice4D.project.bind(ModeSlice4D);
-
-  ctx.fillStyle = "#0b0b10"; ctx.fillRect(0, 0, Render.w, Render.h);
 
   ctx.strokeStyle = "rgba(207,214,255,0.06)"; ctx.lineWidth = 1;
   for (let x = 0; x <= 560; x += 80) {
@@ -1528,6 +1623,17 @@ function drawSlice4D(ctx) {
     const a = proj(0, 0, z), b = proj(560, 0, z);
     if (a && b) { ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke(); }
   }
+
+  // 当前切片膜：一条横贯画面的极淡色带，标注"此刻你正站在哪一层 W"
+  const wc = WCOLOR[c4.currentW];
+  const bandY = Render.h * 0.28;
+  const breathe = Math.sin(performance.now() / 1000 * 2.2) * 0.5 + 0.5;
+  const bandGrad = ctx.createLinearGradient(0, bandY - 20, 0, bandY + 20);
+  bandGrad.addColorStop(0, `rgba(${wc},0)`);
+  bandGrad.addColorStop(0.5, `rgba(${wc},${(0.05 + 0.035 * breathe).toFixed(3)})`);
+  bandGrad.addColorStop(1, `rgba(${wc},0)`);
+  ctx.fillStyle = bandGrad;
+  ctx.fillRect(0, bandY - 20, Render.w, 40);
 
   const items = [];
   c4.nodes.forEach((n) => items.push({ type: "node", x: n.x, z: n.z, w: n.w, depth: n.x + n.z }));
@@ -1547,6 +1653,7 @@ function drawSliceNode(ctx, proj, n) {
   const c4 = World.c4;
   const current = (n.w === c4.currentW);
   const glimpsed = c4.glimpse || 0;
+  const wc = WCOLOR[n.w] || WCOLOR[0];
   const s = proj(n.x, 0, n.z);
   if (!s) return;
   const top = proj(n.x, 60, n.z);
@@ -1556,13 +1663,13 @@ function drawSliceNode(ctx, proj, n) {
   const haloR = (current ? 16 : glimpsed > 0 ? 15 : 9) + breathe * 5;
   // 呼吸光晕
   const g = ctx.createRadialGradient(top.sx, top.sy, 0, top.sx, top.sy, haloR);
-  g.addColorStop(0, `rgba(207,214,255,${(0.4 * alpha).toFixed(3)})`);
-  g.addColorStop(1, "rgba(207,214,255,0)");
+  g.addColorStop(0, `rgba(${wc},${(0.4 * alpha).toFixed(3)})`);
+  g.addColorStop(1, `rgba(${wc},0)`);
   ctx.fillStyle = g;
   ctx.beginPath(); ctx.arc(top.sx, top.sy, haloR, 0, Math.PI * 2); ctx.fill();
   // 竖线 + 节点
-  ctx.strokeStyle = `rgba(207,214,255,${alpha.toFixed(3)})`;
-  ctx.fillStyle = `rgba(207,214,255,${(alpha * 0.25).toFixed(3)})`;
+  ctx.strokeStyle = `rgba(${wc},${alpha.toFixed(3)})`;
+  ctx.fillStyle = `rgba(${wc},${(alpha * 0.25).toFixed(3)})`;
   ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(s.sx, s.sy); ctx.lineTo(top.sx, top.sy); ctx.stroke();
   const nodeR = current ? 8 : (glimpsed > 0 ? 7 : 4 + breathe * 1.5);
@@ -1576,10 +1683,11 @@ function drawSliceGate(ctx, proj, gate) {
   if (!visible) return;
   const s = proj(gate.x, 0, gate.z);
   if (!s) return;
+  const wc = WCOLOR[gate.w] || WCOLOR[0];
   const pulse = Math.sin(performance.now() / 1000 * 3) * 4;
-  ctx.strokeStyle = "rgba(207,214,255,0.9)"; ctx.lineWidth = 1.5;
+  ctx.strokeStyle = `rgba(${wc},0.9)`; ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.arc(s.sx, s.sy - 40, 16 + pulse, 0, Math.PI * 2); ctx.stroke();
-  ctx.fillStyle = "rgba(207,214,255,0.8)"; ctx.font = "11px monospace"; ctx.textAlign = "center";
+  ctx.fillStyle = `rgba(${wc},0.8)`; ctx.font = "11px monospace"; ctx.textAlign = "center";
   ctx.fillText("高维之门 W2", s.sx, s.sy - 62);
 }
 function drawSlicePlayer(ctx, proj, p) {
@@ -1589,16 +1697,30 @@ function drawSlicePlayer(ctx, proj, p) {
   ctx.fillStyle = "rgba(0,0,0,0.35)";
   ctx.beginPath(); ctx.ellipse(g.sx, g.sy, 10, 5, 0, 0, Math.PI * 2); ctx.fill();
   const breathe = Math.sin(performance.now() / 1000 * 2) * 1.5;
+  // 光晕（主角=光源）
+  const haloR = 26 + breathe * 5;
+  const halo = ctx.createRadialGradient(s.sx, s.sy - 12, 0, s.sx, s.sy - 12, haloR);
+  halo.addColorStop(0, "rgba(232,230,240,0.24)");
+  halo.addColorStop(1, "rgba(207,214,255,0)");
+  ctx.fillStyle = halo;
+  ctx.beginPath(); ctx.arc(s.sx, s.sy - 12, haloR, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = "#e8e6f0";
   ctx.beginPath(); ctx.arc(s.sx, s.sy - 16 + breathe, 7, 0, Math.PI * 2); ctx.fill();
   ctx.fillRect(s.sx - 4, s.sy - 14, 8, 18);
 }
 function drawSliceHUD(ctx) {
   const c4 = World.c4;
-  ctx.fillStyle = "rgba(232,230,240,0.75)"; ctx.font = "12px monospace"; ctx.textAlign = "left";
-  ctx.fillText(`第四章 · 四维切片 · 当前切片 W${c4.currentW}（Q/E 切换）`, 16, Render.h - 16);
-  ctx.fillText(`目标：切到 W2 找到高维之门`, 16, Render.h - 34);
-  if (c4.completed) { ctx.fillStyle = "rgba(207,214,255,0.9)"; ctx.fillText("已见全知 ✓", 16, Render.h - 52); }
+  const wc = WCOLOR[c4.currentW];
+  ctx.textAlign = "left";
+  ctx.fillStyle = "rgba(232,230,240,0.8)";
+  ctx.font = "13px 'Songti SC','STSong','SimSun',serif";
+  ctx.fillText("第四章 · 四维切片", 16, Render.h - 14);
+  ctx.fillStyle = `rgba(${wc},0.85)`;
+  ctx.font = "12px 'Songti SC','STSong','SimSun',serif";
+  ctx.fillText(`当前切片 W${c4.currentW}（Q/E 切换）`, 16, Render.h - 34);
+  ctx.fillStyle = "rgba(207,214,255,0.6)";
+  ctx.fillText("目标：切到 W2 找到高维之门", 16, Render.h - 52);
+  if (c4.completed) { ctx.fillStyle = "rgba(207,214,255,0.9)"; ctx.fillText("已见全知 ✓", 16, Render.h - 72); }
 }
 
 /* ---- 时间维《回响》绘制 ---- */
@@ -1793,7 +1915,7 @@ const Debug = {
  * ------------------------------------------------------------------- */
 AXIS.Input = Input; AXIS.Time = Time; AXIS.World = World; AXIS.DimensionManager = DimensionManager;
 AXIS.Director = Director; AXIS.Audio = Audio; AXIS.Presence = Presence; AXIS.Loop = Loop;
-AXIS.Debug = Debug; AXIS.Intro = Intro; AXIS.Progress = Progress;
+AXIS.Debug = Debug; AXIS.Intro = Intro; AXIS.Progress = Progress; AXIS.Atmosphere = Atmosphere;
 
 DimensionManager.register("2d", Mode2D);
 DimensionManager.register("iso2.5d", ModeIso25D);
@@ -1801,7 +1923,7 @@ DimensionManager.register("3d", Mode3D);
 DimensionManager.register("slice4d", ModeSlice4D);
 DimensionManager.register("echo", ModeEcho);
 
-Render.init(); Input.init(); Presence.init(); Debug.init(); World.resetAll();
+Render.init(); Input.init(); Presence.init(); Debug.init(); Atmosphere.init(); World.resetAll();
 const initialMode = ((location.hash || "").match(/mode=([\w.]+)/) || [])[1];
 DimensionManager.switchTo(initialMode && DimensionManager.modes[initialMode] ? initialMode : "2d", true);
 const skipIntro = /skip/.test(location.hash || "");
