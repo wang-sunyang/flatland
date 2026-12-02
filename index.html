@@ -456,21 +456,21 @@ const Time = {
  * ------------------------------------------------------------------- */
 const World = {
   player: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, onGround: false, facing: 1, walkPhase: 0, w: 16, h: 30 },
-  GRAVITY: 1500, MOVE_SPEED: 190, JUMP_V: 560,
+  GRAVITY: 1500, MOVE_SPEED: 190, JUMP_V: 600,
 
   c1: {
     platforms: [
-      { x: 400, y: 110, w: 150 },
-      { x: 900, y: 170, w: 170 },
-      { x: 1400, y: 120, w: 150 },
+      { x: 400, y: 90,  w: 150 },
+      { x: 900, y: 115, w: 170 },
+      { x: 1400, y: 98, w: 150 },
     ],
     markers: [
       { id: 1, x: 180, y: 0, hidden: false, read: false, text: "你看见了我" },
       { id: 2, x: 520, y: 0, hidden: false, read: false, text: "平面，也有背面" },
-      { id: 3, x: 470, y: 110, hidden: false, read: false, text: "高度，是第一次抬头" },
-      { id: 4, x: 980, y: 170, hidden: false, read: false, text: "高处，看得见来路" },
+      { id: 3, x: 470, y: 90,  hidden: false, read: false, text: "高度，是第一次抬头" },
+      { id: 4, x: 980, y: 115, hidden: false, read: false, text: "高处，看得见来路" },
       { id: 5, x: 1250, y: 0, hidden: true, read: false, text: "看不见的，也在" },
-      { id: 6, x: 1500, y: 120, hidden: false, read: false, text: "边界，是一种想象" },
+      { id: 6, x: 1500, y: 98, hidden: false, read: false, text: "边界，是一种想象" },
       { id: 7, x: 1800, y: 0, hidden: true, read: false, text: "尽头，是另一个开始" },
     ],
     blanks: [
