@@ -338,6 +338,7 @@ const Boot = {
   },
   enter() {
     AXIS.Audio && AXIS.Audio.ensure();
+    AXIS.Audio && AXIS.Audio.startAmbient();
     this.hide();
     if (!this.skip) Intro.start();
   },
@@ -346,6 +347,7 @@ const Boot = {
     this.hide();
     Intro.active = false;
     AXIS.Audio && AXIS.Audio.ensure();
+    AXIS.Audio && AXIS.Audio.startAmbient();
   },
 };
 
@@ -564,6 +566,9 @@ const DimensionManager = {
     }
     this._currentId = id;
     this.modes[id].enter();
+    // 升维即换"底色"：环境音基频滑向该维度的根音（低八度）
+    const ambientBase = { "2d": 65.41, "iso2.5d": 98.00, "3d": 130.81, "slice4d": 164.81, "echo": 110.00 }[id] || 65.41;
+    if (AXIS.Audio) AXIS.Audio.setAmbientBase(ambientBase);
     if (changed && !silent) this._playRevelation(id);
     AXIS.Debug.refreshModeButtons();
     if (AXIS.TouchControls) AXIS.TouchControls.refreshDims();
@@ -1075,6 +1080,7 @@ const ModeEcho = {
  * ------------------------------------------------------------------- */
 const Audio = {
   ctx: null, master: null,
+  ambient: null, ambientBase: null,
   ensure() {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
@@ -1086,6 +1092,61 @@ const Audio = {
     }
     if (this.ctx.state === "suspended") this.ctx.resume();
     return this.ctx;
+  },
+  // 持续环境音：极淡的低频"虚空底噪"，多层泛音 + 低通 + 极慢呼吸
+  startAmbient() {
+    const ctx = this.ensure(); if (!ctx) return;
+    if (this.ambient) return;
+    const base = this.ambientBase || 65.41;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass"; filter.frequency.value = 340; filter.Q.value = 0.6;
+    // 基频 + 低八度 + 纯五度 + 轻微失谐八度（非整数比 = 空灵）
+    const freqs = [base, base / 2, base * 1.5, base * 2.02];
+    const amps = [0.5, 0.3, 0.16, 0.08];
+    const oscs = freqs.map((f, i) => {
+      const osc = ctx.createOscillator();
+      osc.type = "sine"; osc.frequency.value = f;
+      const og = ctx.createGain(); og.gain.value = amps[i] || 0.1;
+      osc.connect(og); og.connect(filter);
+      osc.start();
+      return osc;
+    });
+    filter.connect(gain); gain.connect(this.master);
+    // 极慢 LFO 呼吸：让底色有"生命"的起伏
+    const lfo = ctx.createOscillator();
+    lfo.type = "sine"; lfo.frequency.value = 0.07;
+    const lfoGain = ctx.createGain(); lfoGain.gain.value = 0.012;
+    lfo.connect(lfoGain); lfoGain.connect(gain.gain);
+    lfo.start();
+    this.ambient = { oscs, gain, filter, lfo };
+    const now = ctx.currentTime;
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(0.05, now + 3.5); // 3.5 秒淡入
+  },
+  // 切换维度时，底色频率平滑滑向新维度的"根音"
+  setAmbientBase(freq) {
+    this.ambientBase = freq;
+    if (!this.ambient || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const freqs = [freq, freq / 2, freq * 1.5, freq * 2.02];
+    this.ambient.oscs.forEach((osc, i) => {
+      osc.frequency.setTargetAtTime(freqs[i], now, 1.8);
+    });
+    // 若曾因终章隐去，切维度时恢复底色
+    this.ambient.gain.gain.cancelScheduledValues(now);
+    this.ambient.gain.gain.setValueAtTime(this.ambient.gain.gain.value, now);
+    this.ambient.gain.gain.linearRampToValueAtTime(0.05, now + 2.5);
+  },
+  // 终章收束：环境音随世界缓缓隐去（"你离开，世界就隐没"）
+  fadeAmbient(dur, to) {
+    if (!this.ambient || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const g = this.ambient.gain.gain;
+    g.cancelScheduledValues(now);
+    g.setValueAtTime(g.value, now);
+    g.linearRampToValueAtTime(to == null ? 0.004 : to, now + (dur || 3));
   },
   rumble(freq, dur, vol) {
     const ctx = this.ensure(); if (!ctx) return;
@@ -1620,7 +1681,7 @@ const Progress = {
       { time: 12.0, effect: "chime",    params: { freq: 392.00, vol: 0.24 }, duration: 5.0 },
       { time: 12.0, effect: "rumble",   params: { freq: 32, vol: 0.28 }, duration: 4.0 },
       { time: 12.2, effect: "particles", params: { x: w / 2, y: h * 0.3, count: 60, color: "207,214,255" }, duration: 4.0 },
-      { time: 15.4, effect: "fade",     params: { from: 0, to: 0.85 }, duration: 2.6 },
+      { time: 15.4, effect: "fade",     params: { from: 0, to: 0.85 }, duration: 2.6, onStart: () => { AXIS.Audio && AXIS.Audio.fadeAmbient(3.0); } },
     ]);
   },
 };
