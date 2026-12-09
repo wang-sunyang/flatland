@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>降维</title>
-<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"
+        onerror="console.warn('Three.js CDN 不可达，第三章将以降维意境呈现')"></script>
 <style>
   :root {
     --bg: #0b0b10;
@@ -48,6 +49,7 @@
   body { overscroll-behavior: none; }
   #touch { display: none; }
   body.touch #touch { display: block; }
+  body.intro #touch { display: none; } /* 序章只有星空与文字，控件此时不该出现 */
   body.touch #debug, body.touch .hint { display: none; }
   #touch .tbtn {
     border-radius: 50%; border: 1px solid rgba(207, 214, 255, 0.4);
@@ -184,6 +186,23 @@ const U = {
   DEG30: Math.PI / 6,
 };
 
+/* 安全存储：隐私模式 / 沙箱 iframe 下 localStorage 可能直接抛异常，
+ * 这里统一兜底，避免一处读取失败拖垮整个装配流程。 */
+const Store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+};
+
+/* UI 门控：启动页、设置面板打开时，世界不应继续响应输入。 */
+const UI = {
+  modal() {
+    const boot = document.getElementById("boot");
+    const settings = document.getElementById("settings");
+    return !!(boot && !boot.classList.contains("hidden")) ||
+           !!(settings && !settings.classList.contains("hidden"));
+  },
+};
+
 /* ---------------------------------------------------------------------
  * Input
  * ------------------------------------------------------------------- */
@@ -196,17 +215,34 @@ const Input = {
     this.mouse.x = window.innerWidth / 2; this.mouse.y = window.innerHeight / 2;
     window.addEventListener("keydown", (e) => {
       const k = e.key.toLowerCase();
+      const first = !this.keys[k];       // 过滤浏览器 auto-repeat：按住键不应反复触发 enter/切层
       this.keys[k] = true;
+      if (!first) return;
+      // Esc / P 是设置开关，任何界面都可用
+      if (k === "escape" || k === "p") {
+        if (AXIS.Settings && AXIS.Settings.el) {
+          if (AXIS.Settings.el.classList.contains("hidden")) AXIS.Settings.open();
+          else AXIS.Settings.close();
+        }
+        return;
+      }
+      if (UI.modal()) return;            // 启动页 / 设置面板下，输入不穿透到世界
       this._handleKey(k);
     });
     window.addEventListener("keyup", (e) => { this.keys[e.key.toLowerCase()] = false; });
+    // 失焦时清空按键，避免切回标签页后角色自行走动
+    window.addEventListener("blur", () => {
+      this.keys = {};
+      this.vx = this.vz = 0;
+      this.padVx = this.padVz = 0;
+      this.virtualJump = this.padJump = false;
+    });
     window.addEventListener("pointerdown", () => { if (AXIS.Audio) AXIS.Audio.ensure(); });
     window.addEventListener("pointermove", (e) => { this.mouse.x = e.clientX; this.mouse.y = e.clientY; this.mouse.moved = true; });
   },
   _handleKey(k) {
     if (AXIS.Audio) AXIS.Audio.ensure();
     if (k === "l") AXIS.Time.toggleSlowMotion();
-    if (k === "escape" || k === "p") { if (typeof Settings !== "undefined") Settings.open(); return; }
     if (k === "1") AXIS.DimensionManager.switchTo("2d");
     if (k === "2") AXIS.DimensionManager.switchTo("iso2.5d");
     if (k === "3") AXIS.DimensionManager.switchTo("3d");
@@ -360,12 +396,18 @@ const Settings = {
   el: null,
   init() {
     try {
-      const saved = JSON.parse(localStorage.getItem(this.KEY) || "{}");
+      const saved = JSON.parse(Store.get(this.KEY) || "{}");
       Object.assign(this.data, saved);
     } catch (e) {}
     this.el = document.getElementById("settings");
     this._bind();
     this.apply();
+    // 用户按 F11 / Esc 退出全屏时，回写状态，避免勾选态与实际不符
+    document.addEventListener("fullscreenchange", () => {
+      this.data.fullscreen = !!document.fullscreenElement;
+      document.getElementById("set-fullscreen").checked = this.data.fullscreen;
+      this.save();
+    });
   },
   _bind() {
     const vol = document.getElementById("set-vol");
@@ -400,7 +442,7 @@ const Settings = {
     document.getElementById("set-debug").checked = this.data.debug;
   },
   close() { this.el.classList.add("hidden"); },
-  save() { try { localStorage.setItem(this.KEY, JSON.stringify(this.data)); } catch (e) {} },
+  save() { Store.set(this.KEY, JSON.stringify(this.data)); },
 };
 
 /* ---------------------------------------------------------------------
@@ -414,9 +456,15 @@ const Gamepad = {
     window.addEventListener("gamepaddisconnected", () => { this.connected = false; });
   },
   update() {
-    if (Boot.visible()) return;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     const pad = pads && pads[0];
+    if (UI.modal()) {
+      // 面板期间不操作角色，但仍同步边沿状态，避免关闭面板瞬间误触发
+      Input.padVx = Input.padVz = 0;
+      Input.padJump = false;
+      this.prev = pad ? pad.buttons.map((x) => x.pressed) : [];
+      return;
+    }
     if (!pad) { this.connected = false; return; }
     this.connected = true;
     const dead = (v) => (Math.abs(v) < 0.2 ? 0 : v);
@@ -491,7 +539,7 @@ const World = {
     ],
     goal: { x: 520, z: -160 },
     start: { x: 60, z: 180 },
-    fold: { z: 320, dir: -1, min: -180, max: 320, band: 18, speed: 150 },
+    fold: { z: 320, dir: -1, min: -180, max: 320, band: 18, speed: 150, crushFade: 0 },
     completed: false,
   },
 
@@ -520,6 +568,7 @@ const World = {
     trail: [],
     ripples: [],
     stepAcc: 0,
+    lastSample: 0,
     stillT: 0,
     lastFuse: 0,
     completed: false,
@@ -538,10 +587,10 @@ const World = {
     this.c1.markers.forEach((m) => { m.read = false; });
     this.c1.blanks.forEach((b) => { b.reveal = 0; });
     this.c1.readCount = 0; this.c1.cracked = false;
-    this.c2.fold.z = this.c2.fold.max; this.c2.completed = false;
+    this.c2.fold.z = this.c2.fold.max; this.c2.fold.crushFade = 0; this.c2.completed = false;
     this.c3.completed = false;
     this.c4.currentW = 0; this.c4.glimpse = 0; this.c4.completed = false;
-    this.c5.trail = []; this.c5.ripples = []; this.c5.stepAcc = 0; this.c5.stillT = 0; this.c5.lastFuse = 0; this.c5.completed = false;
+    this.c5.trail = []; this.c5.ripples = []; this.c5.stepAcc = 0; this.c5.lastSample = 0; this.c5.stillT = 0; this.c5.lastFuse = 0; this.c5.completed = false;
     if (AXIS.Progress) AXIS.Progress.done6 = false;
   },
   _blankRevealed(markerId) {
@@ -566,6 +615,8 @@ const DimensionManager = {
     }
     this._currentId = id;
     this.modes[id].enter();
+    // 终章之后再次回到某一章：世界重新显现——"记得回来看它"
+    if (AXIS.Director && AXIS.Director.veilTarget > 0) AXIS.Director.setVeil(0);
     // 升维即换"底色"：环境音基频滑向该维度的根音（低八度）
     const ambientBase = { "2d": 65.41, "iso2.5d": 98.00, "3d": 130.81, "slice4d": 164.81, "echo": 110.00 }[id] || 65.41;
     if (AXIS.Audio) AXIS.Audio.setAmbientBase(ambientBase);
@@ -600,7 +651,14 @@ const DimensionManager = {
 /* ---------------------------------------------------------------------
  * 共享：玩家物理
  * ------------------------------------------------------------------- */
-function stepPlayerPhysics(dt, moveX, moveZ, doJump, groundY, bounds) {
+// 章节进入契约：每个维度进入时都应把玩家放回该章的起点，
+// 而不是带着上一章的坐标越界（否则会被钳到边界或直接撞上折叠波）
+function spawnAt(x, z) {
+  Object.assign(World.player, { x, z, y: 0, vx: 0, vy: 0, vz: 0, onGround: false, walkPhase: 0 });
+}
+
+// platforms 由调用方显式传入：平台只属于第一章，不能长在其他章节里
+function stepPlayerPhysics(dt, moveX, moveZ, doJump, groundY, bounds, platforms) {
   const p = World.player;
   const b = bounds || World.bounds;
   p.vx = moveX * World.MOVE_SPEED;
@@ -615,10 +673,13 @@ function stepPlayerPhysics(dt, moveX, moveZ, doJump, groundY, bounds) {
   p.onGround = false;
 
   if (p.y <= groundY) { p.y = groundY; p.vy = 0; p.onGround = true; }
-  for (const plat of World.c1.platforms) {
-    if (p.vy <= 0 && p.x + p.w / 2 > plat.x && p.x - p.w / 2 < plat.x + plat.w &&
-        p.y >= plat.y && p.y - p.vy * dt <= plat.y) {
-      p.y = plat.y; p.vy = 0; p.onGround = true;
+  if (platforms) {
+    for (const plat of platforms) {
+      // p.y - p.vy*dt 是上一帧高度：下落时必须是"上一帧在平台之上、这一帧落到平台之下"
+      if (p.vy <= 0 && p.x + p.w / 2 > plat.x && p.x - p.w / 2 < plat.x + plat.w &&
+          p.y <= plat.y && p.y - p.vy * dt >= plat.y) {
+        p.y = plat.y; p.vy = 0; p.onGround = true;
+      }
     }
   }
   if (doJump && p.onGround) { p.vy = World.JUMP_V; p.onGround = false; }
@@ -630,13 +691,14 @@ function stepPlayerPhysics(dt, moveX, moveZ, doJump, groundY, bounds) {
 /* ----- IDimensionMode：2D 横版（章一《平面》）----- */
 const Mode2D = {
   camera: { x: 0 },
-  enter() {},
+  enter() { spawnAt(60, 180); },
   exit() {},
   update(dt) {
     const p = World.player;
-    stepPlayerPhysics(dt, Input.x(), Input.z() * 0.25, Input.jumpHeld(), 0, World.c1.bounds);
+    // 第一章是横版：z 轴不参与物理，按上下键不再让逻辑坐标偷偷漂移
+    stepPlayerPhysics(dt, Input.x(), 0, Input.jumpHeld(), 0, World.c1.bounds, World.c1.platforms);
     this._updateChapter1(dt);
-    const target = U.clamp(p.x - Render.w * 0.4, 0, 2000 - Render.w);
+    const target = U.clamp(p.x - Render.w * 0.4, 0, Math.max(0, 2000 - Render.w));
     this.camera.x += (target - this.camera.x) * Math.min(1, dt * 6);
   },
   _updateChapter1(dt) {
@@ -700,7 +762,7 @@ const Mode2D = {
 
 /* ----- IDimensionMode：2.5D 等距（章二《裂隙》）----- */
 const ModeIso25D = {
-  enter() { if (World.player.y > 0) World.player.y = 0; },
+  enter() { spawnAt(World.c2.start.x, World.c2.start.z); },
   exit() {},
   update(dt) {
     const p = World.player;
@@ -713,10 +775,12 @@ const ModeIso25D = {
     const fold = c2.fold;
 
     fold.z += fold.dir * fold.speed * dt;
-    if (fold.z <= fold.min) { fold.z = fold.max; }
+    if (fold.z <= fold.min) { fold.z = fold.max; fold.crushFade = 1; }
+    if (fold.crushFade > 0) fold.crushFade = Math.max(0, fold.crushFade - dt * 0.6);
 
     let shielded = false;
     for (const col of c2.pillars) {
+      // 压平后的柱子在地面留下一道暗影，仍是掩体：出生点正是靠它躲过第一轮折叠
       if (Math.abs(p.x - col.x) <= col.w / 2 + 6 && p.z <= col.z) { shielded = true; break; }
     }
 
@@ -793,7 +857,11 @@ const Mode3D = {
   lightOrbGlow: null, playerGlow: null, goalGlow: null,
   _fallback: false,
   get ready() { return !!(window.THREE && this.renderer); },
-  enter() { if (!window.THREE) { this._fallback = true; return; } this._initThree(); },
+  enter() {
+    spawnAt(World.c2.start.x, World.c2.start.z);  // 第三章与第二章共享同一空间，也从起点进入
+    if (!window.THREE) { this._fallback = true; return; }
+    this._initThree();
+  },
   exit() {},
   _initThree() {
     if (this.scene) return;
@@ -882,10 +950,11 @@ const Mode3D = {
     }
   },
   update(dt) {
-    if (this._fallback) return;
     const p = World.player;
+    // 降级只影响"看"，不影响"在"——无 WebGL 也必须能走完第三章、抵达终章
     stepPlayerPhysics(dt, Input.x(), Input.z(), Input.jumpHeld(), 0);
     this._updateChapter3(dt);
+    if (this._fallback) return;
     this.playerMesh.position.set(p.x, p.y + 12, p.z);
     if (this.playerGlow) { this.playerGlow.position.set(p.x, p.y + 12, p.z); const ps = 1 + Math.sin(performance.now() / 1000 * 2) * 0.15; this.playerGlow.scale.set(60 * ps, 60 * ps, 1); }
     this.waveMesh.position.set(280, 120, World.c2.fold.z);
@@ -895,13 +964,17 @@ const Mode3D = {
     if (this.lightOrb) { const s = 1 + Math.sin(performance.now() / 1000 * 1.6) * 0.18; this.lightOrb.scale.setScalar(s); if (this.lightOrbGlow) { const g = 110 * s; this.lightOrbGlow.scale.set(g, g, 1); } }
     if (this.distantMesh) { this.distantMesh.rotation.y += dt * 0.08; this.distantMesh.rotation.x += dt * 0.03; }
   },
+  // 第三章与第二章共享 c2 的空间实体（柱子 / 折叠波 / 目标）：
+  // 这是"同一世界换一种看法"的设计，不是复制；两章的 fold 位置连续推进。
   _updateChapter3(dt) {
     const p = World.player, c2 = World.c2, fold = c2.fold;
     fold.z += fold.dir * fold.speed * dt;
-    if (fold.z <= fold.min) fold.z = fold.max;
+    if (fold.z <= fold.min) { fold.z = fold.max; fold.crushFade = 1; }
+    if (fold.crushFade > 0) fold.crushFade = Math.max(0, fold.crushFade - dt * 0.6);
 
     let shielded = false;
     for (const col of c2.pillars) {
+      // 与第二章一致：压平后的柱子仍作为地面掩体保护其上游区域
       if (Math.abs(p.x - col.x) <= col.w / 2 + 6 && p.z <= col.z) { shielded = true; break; }
     }
     if (Math.abs(fold.z - p.z) < fold.band && !shielded && !World.c3.completed) {
@@ -967,7 +1040,7 @@ const Mode3D = {
 
 /* ----- IDimensionMode：slice4d（章四《切片》，W 轴切片）----- */
 const ModeSlice4D = {
-  enter() { if (World.player.y > 0) World.player.y = 0; },
+  enter() { spawnAt(World.c4.start.x, World.c4.start.z); },
   exit() {},
   update(dt) {
     const p = World.player;
@@ -1009,13 +1082,12 @@ const ModeSlice4D = {
 const ModeEcho = {
   ghost: null,
   enter() {
-    World.player.x = World.c5.start.x;
-    World.player.z = World.c5.start.z;
-    World.player.y = 0;
+    spawnAt(World.c5.start.x, World.c5.start.z);
     World.c5.trail = [];
     World.c5.ripples = [];
     World.c5.stepAcc = 0;
     World.c5.stillT = 0;
+    World.c5.lastSample = 0;
     this.ghost = null;
   },
   exit() {},
@@ -1026,11 +1098,15 @@ const ModeEcho = {
   },
   _updateChapter5(dt) {
     const p = World.player, c5 = World.c5;
-    // 记录轨迹（保留最近 8 秒，时间之河更绵长）
-    c5.trail.push({ x: p.x, y: p.y, z: p.z, t: U.now() });
-    while (c5.trail.length && U.now() - c5.trail[0].t > 8) c5.trail.shift();
+    // 记录轨迹（保留最近 8 秒）；每 50ms 采样一次，避免每帧堆积 480 个点拖慢移动端
+    const nowT = U.now();
+    if (!c5.lastSample || nowT - c5.lastSample >= 0.05) {
+      c5.trail.push({ x: p.x, y: p.y, z: p.z, t: nowT });
+      c5.lastSample = nowT;
+    }
+    while (c5.trail.length && nowT - c5.trail[0].t > 8) c5.trail.shift();
     // ghost = 3 秒前的位置
-    const target = U.now() - 3;
+    const target = nowT - 3;
     let ghost = c5.trail[0];
     for (const pt of c5.trail) { if (pt.t <= target) ghost = pt; else break; }
     this.ghost = ghost;
@@ -1087,7 +1163,9 @@ const Audio = {
     if (!this.ctx) {
       this.ctx = new AC();
       this.master = this.ctx.createGain();
-      this.master.gain.value = 0.85;
+      // 音频在用户手势时才创建，此处必须回读持久化音量，否则设置形同虚设
+      this.master.gain.value = (window.AXIS && AXIS.Settings && AXIS.Settings.data)
+        ? AXIS.Settings.data.vol : 0.85;
       this.master.connect(this.ctx.destination);
     }
     if (this.ctx.state === "suspended") this.ctx.resume();
@@ -1189,6 +1267,9 @@ const Audio = {
 const Director = {
   active: [],
   _timelines: [],
+  // 常驻黑幕：终章"世界隐没"是终点状态，不是 2.6 秒就消失的普通转场
+  veil: 0, veilTarget: 0,
+  setVeil(v) { this.veilTarget = U.clamp(v, 0, 1); },
   easing: {
     linear: (t) => t,
     easeIn: (t) => t * t,
@@ -1231,8 +1312,13 @@ const Director = {
     this.active.forEach((f) => { if (f.end) f.end(); });
     this.active = [];
     Render.zoom = 1;
+    this.veil = 0; this.veilTarget = 0;
   },
   update(dt) {
+    if (this.veil !== this.veilTarget) {
+      this.veil += (this.veilTarget - this.veil) * Math.min(1, dt * 0.9);
+      if (Math.abs(this.veil - this.veilTarget) < 0.002) this.veil = this.veilTarget;
+    }
     for (const tl of this._timelines) {
       tl.elapsed += dt;
       for (const e of tl.entries) {
@@ -1448,13 +1534,21 @@ const Atmosphere = {
  * ------------------------------------------------------------------- */
 const Presence = {
   KEY: "axis.lastSeen", awayDuration: 0,
+  // 用绝对时钟而非 performance.now()：后者每次刷新都归零，跨会话无法比较
+  _away() {
+    const last = Number(Store.get(this.KEY)) || 0;
+    if (!last) return 0;
+    const sec = (Date.now() - last) / 1000;
+    return sec > 0 && sec < 86400 * 30 ? sec : 0;
+  },
   init() {
-    const last = Number(localStorage.getItem(this.KEY)) || 0;
-    const now = U.now();
-    if (last > 0) this.awayDuration = now - last;
+    this.awayDuration = this._away();
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) localStorage.setItem(this.KEY, String(U.now()));
-      else { const t = Number(localStorage.getItem(this.KEY)) || 0; this.awayDuration = U.now() - t; if (this.awayDuration > 30) this.checkReturn(); }
+      if (document.hidden) Store.set(this.KEY, String(Date.now()));
+      else {
+        this.awayDuration = this._away();
+        if (this.awayDuration > 30) this.checkReturn();
+      }
     });
   },
   checkReturn() {
@@ -1660,12 +1754,12 @@ const Progress = {
       // 开场：低频轰鸣（庄重底音，不遮挡画面）
       { time: 0.0, effect: "rumble",    params: { freq: 28, vol: 0.4 }, duration: 2.8 },
 
-      // 第一句：在场（C4）
+      // 第一句：在场（G4）
       { time: 1.2, effect: "subtitle",  params: { text: "你在场，世界就显现", y, font: serif }, duration: 3.0 },
       { time: 1.2, effect: "chime",     params: { freq: 392.00, vol: 0.3 }, duration: 3.0 },
       { time: 1.4, effect: "particles", params: { x: w / 2, y: h * 0.3, count: 40, color: "207,214,255" }, duration: 2.4 },
 
-      // 第二句：隐没（G4）
+      // 第二句：隐没（C5）
       { time: 4.6, effect: "subtitle",  params: { text: "你离开，世界就隐没", y, font: serif }, duration: 3.0 },
       { time: 4.6, effect: "chime",     params: { freq: 523.25, vol: 0.28 }, duration: 3.0 },
 
@@ -1676,12 +1770,14 @@ const Progress = {
       { time: 8.2, effect: "particles", params: { x: w / 2, y, count: 120, color: "232,230,240" }, duration: 3.0 },
       { time: 8.2, effect: "flash",     params: { intensity: 0.3 }, duration: 0.5 },
 
-      // 终句：记得回来（回到 C4，闭环；低频余韵 + 缓缓隐入留白）
+      // 终句：记得回来（回到 G4，与首句闭环；低频余韵 + 世界缓缓隐没）
       { time: 12.0, effect: "subtitle", params: { text: "—— 记得回来看它。", y, font: serif }, duration: 5.2 },
       { time: 12.0, effect: "chime",    params: { freq: 392.00, vol: 0.24 }, duration: 5.0 },
       { time: 12.0, effect: "rumble",   params: { freq: 32, vol: 0.28 }, duration: 4.0 },
       { time: 12.2, effect: "particles", params: { x: w / 2, y: h * 0.3, count: 60, color: "207,214,255" }, duration: 4.0 },
-      { time: 15.4, effect: "fade",     params: { from: 0, to: 0.85 }, duration: 2.6, onStart: () => { AXIS.Audio && AXIS.Audio.fadeAmbient(3.0); } },
+      // veil 是持久状态：黑暗不会被 Director 回收，直到玩家再次回到某一章
+      { time: 15.4, effect: "chime",    params: { freq: 130.81, vol: 0.14 }, duration: 4.0,
+        onStart: () => { AXIS.Audio && AXIS.Audio.fadeAmbient(3.0); AXIS.Director.setVeil(0.85); } },
     ]);
   },
 };
@@ -1701,7 +1797,8 @@ const Loop = {
 
     if (Intro.active) {
       Intro.update(dt);
-    } else {
+    } else if (!UI.modal()) {
+      // 启动页 / 设置面板打开时，世界静止；演出与渲染仍继续
       DimensionManager.current().update(scaled);
       Progress.update();
     }
@@ -1752,6 +1849,11 @@ const Loop = {
         octx.fillRect(0, 0, Render.w, Render.h);
       }
     });
+    // 终章留白：世界隐没后，黑暗常驻；再次切章时由 DimensionManager 唤醒
+    if (Director.veil > 0.001) {
+      octx.fillStyle = `rgba(11,11,16,${Director.veil.toFixed(3)})`;
+      octx.fillRect(0, 0, Render.w, Render.h);
+    }
   },
 };
 
@@ -1969,7 +2071,9 @@ function drawPillar(ctx, cx, cy, col, fold) {
   // crush = 0 未折叠（直立），1 已完全压平（只剩地面一道淡线）
   let crush = 0;
   if (fold) {
-    crush = U.clamp((col.z - fold.z) / col.d, 0, 1);
+    const base = U.clamp((col.z - fold.z) / col.d, 0, 1);
+    // 折叠波循环复位时，柱子在 crushFade 里缓缓挺起，而不是齐刷刷瞬间弹回
+    crush = Math.max(base, fold.crushFade || 0);
     const s = crush * crush * (3 - 2 * crush); // smoothstep 过渡
     crush = s;
   }
@@ -2518,6 +2622,7 @@ AXIS.Director = Director; AXIS.Audio = Audio; AXIS.Presence = Presence; AXIS.Loo
 AXIS.Debug = Debug; AXIS.Intro = Intro; AXIS.Progress = Progress; AXIS.Atmosphere = Atmosphere;
 AXIS.TouchControls = TouchControls;
 AXIS.Boot = Boot; AXIS.Settings = Settings; AXIS.Gamepad = Gamepad;
+AXIS.Store = Store; AXIS.UI = UI;
 
 DimensionManager.register("2d", Mode2D);
 DimensionManager.register("iso2.5d", ModeIso25D);
@@ -2525,12 +2630,19 @@ DimensionManager.register("3d", Mode3D);
 DimensionManager.register("slice4d", ModeSlice4D);
 DimensionManager.register("echo", ModeEcho);
 
-Render.init(); Input.init(); Presence.init(); Debug.init(); Atmosphere.init(); TouchControls.init(); World.resetAll();
+World.resetAll();
+// 每个模块独立装配：任一模块（如隐私模式下的存储读取）失败都不能拖垮主循环
+[
+  ["Render", Render], ["Input", Input], ["Presence", Presence], ["Debug", Debug],
+  ["Atmosphere", Atmosphere], ["TouchControls", TouchControls], ["Settings", Settings],
+  ["Gamepad", Gamepad], ["Boot", Boot],
+].forEach(([name, mod]) => {
+  try { mod.init(); } catch (e) { console.warn("模块初始化失败:", name, e); }
+});
 const initialMode = ((location.hash || "").match(/mode=([\w.]+)/) || [])[1];
-DimensionManager.switchTo(initialMode && DimensionManager.modes[initialMode] ? initialMode : "2d", true);
-Settings.init();
-Gamepad.init();
-Boot.init();
+try {
+  DimensionManager.switchTo(initialMode && DimensionManager.modes[initialMode] ? initialMode : "2d", true);
+} catch (e) { console.warn("初始维度切换失败", e); }
 Loop.start();
 </script>
 </body>
