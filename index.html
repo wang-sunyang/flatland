@@ -44,6 +44,8 @@
     color: var(--dim); font-size: 11px; letter-spacing: 1px; z-index: 9; pointer-events: none; text-align: center;
     white-space: nowrap; max-width: 96vw; overflow: hidden; }
   body.intro #debug, body.intro .hint { opacity: 0; pointer-events: none; transition: opacity 0.8s ease; }
+  body.finale #debug, body.finale .hint { display: none !important; } /* 终章独占画面 */
+  body.finale #touch { display: none !important; }
 
   /* ---- 触屏虚拟控制 ---- */
   body { overscroll-behavior: none; }
@@ -267,6 +269,8 @@ const Input = {
   },
   _handleKey(k) {
     if (AXIS.Audio) AXIS.Audio.ensure();
+    // 终章期间：数字键不切章（会打断演出）；只保留"跳过"由 Finale.update 自行检测
+    if (AXIS.Finale && AXIS.Finale.active) return;
     if (k === "l") AXIS.Time.toggleSlowMotion();
     if (k === "1") AXIS.DimensionManager.switchTo("2d");
     if (k === "2") AXIS.DimensionManager.switchTo("iso2.5d");
@@ -616,7 +620,9 @@ const World = {
     this.c3.completed = false;
     this.c4.currentW = 0; this.c4.glimpse = 0; this.c4.completed = false;
     this.c5.trail = []; this.c5.ripples = []; this.c5.stepAcc = 0; this.c5.lastSample = 0; this.c5.stillT = 0; this.c5.lastFuse = 0; this.c5.completed = false;
-    if (AXIS.Progress) AXIS.Progress.done6 = false;
+    if (AXIS.Progress) { AXIS.Progress.done6 = false; AXIS.Progress.finalAt = 0; }
+    if (AXIS.Advance) AXIS.Advance.cancel();
+    if (AXIS.Finale && AXIS.Finale.active) AXIS.Finale.end();
   },
   _blankRevealed(markerId) {
     const b = this.c1.blanks.find((b) => b.markerId === markerId);
@@ -633,6 +639,8 @@ const DimensionManager = {
   register(id, mode) { mode.id = id; this.modes[id] = mode; },
   switchTo(id, silent) {
     if (!this.modes[id]) return;
+    // 玩家手动切章时，取消尚未执行的自动推进
+    if (AXIS.Advance && !AXIS.Advance.switching) AXIS.Advance.cancel();
     const prev = this._currentId;
     const changed = prev !== id;
     if (changed && this.modes[prev]) {
@@ -764,9 +772,11 @@ const Mode2D = {
         { time: 0.15, effect: "flash",     params: { intensity: 0.6 }, duration: 0.3 },
         { time: 0.25, effect: "cameraShake", params: { amplitude: 12 }, duration: 0.7 },
         { time: 0.4, effect: "cameraZoom", params: { keyframes: [{ t: 0, v: 1 }, { t: 0.5, v: 1.1 }, { t: 1, v: 1 }] }, duration: 1.2 },
+        { time: 0.2, effect: "seal",       params: { glyph: "plane", text: "平面，也有背面" }, duration: 4.2 },
         { time: 0.9, effect: "subtitle",   params: { text: "世界第一次感到了痛" }, duration: 3.2 },
         { time: 1.4, effect: "chime",      params: { freq: 392, vol: 0.22 }, duration: 2.8 },
-        { time: 3.4, effect: "subtitle",   params: { text: "按 2 进入第二章《裂隙》" }, duration: 3.0 },
+        { time: 3.6, effect: "subtitle",   params: { text: "世界开始折叠……" }, duration: 2.8 },
+        { time: 4.0, effect: "signal",     params: { fn: () => AXIS.Advance.start("iso2.5d", 1.0) }, duration: 0.1 },
       ]);
     }
   },
@@ -831,9 +841,11 @@ const ModeIso25D = {
         { time: 0.1, effect: "flash",      params: { intensity: 0.4 }, duration: 0.5 },
         { time: 0.2, effect: "cameraZoom", params: { keyframes: [{ t: 0, v: 1 }, { t: 0.4, v: 0.86 }, { t: 1, v: 1 }] }, duration: 2.4 },
         { time: 0.3, effect: "particles",  params: { x: s.sx, y: s.sy - 20, count: 50 }, duration: 2.0 },
+        { time: 0.2, effect: "seal",       params: { glyph: "fissure", text: "深度，是痛的开始" }, duration: 4.2 },
         { time: 0.6, effect: "subtitle",   params: { text: "深度，是痛的开始。你很快就会想回来。" }, duration: 4.2 },
         { time: 1.6, effect: "chime",      params: { freq: 660, vol: 0.18 }, duration: 2.6 },
-        { time: 4.2, effect: "subtitle",   params: { text: "按 3 进入第三章《深度》" }, duration: 3.0 },
+        { time: 4.2, effect: "subtitle",   params: { text: "向更深处去……" }, duration: 2.8 },
+        { time: 4.5, effect: "signal",     params: { fn: () => AXIS.Advance.start("3d", 1.0) }, duration: 0.1 },
       ]);
     }
   },
@@ -1021,9 +1033,11 @@ const Mode3D = {
         { time: 0.1, effect: "flash",      params: { intensity: 0.4 }, duration: 0.5 },
         { time: 0.2, effect: "cameraZoom", params: { keyframes: [{ t: 0, v: 1 }, { t: 0.4, v: 0.84 }, { t: 1, v: 1 }] }, duration: 2.4 },
         { time: 0.3, effect: "particles",  params: { x: Render.w / 2, y: Render.h / 2, count: 50 }, duration: 2.0 },
+        { time: 0.2, effect: "seal",       params: { glyph: "depth", text: "深度，是崇高的阴影" }, duration: 4.2 },
         { time: 0.6, effect: "subtitle",   params: { text: "你看见了真正的深度。" }, duration: 4.0 },
         { time: 1.6, effect: "chime",      params: { freq: 660, vol: 0.18 }, duration: 2.6 },
-        { time: 4.0, effect: "subtitle",   params: { text: "按 4 进入第四章《切片》" }, duration: 3.0 },
+        { time: 4.0, effect: "subtitle",   params: { text: "世界还有更多层……" }, duration: 2.8 },
+        { time: 4.2, effect: "signal",     params: { fn: () => AXIS.Advance.start("slice4d", 1.0) }, duration: 0.1 },
       ]);
     }
   },
@@ -1089,8 +1103,10 @@ const ModeSlice4D = {
         { time: 0.25, effect: "particles",  params: { x: Render.w / 2, y: Render.h * 0.4, count: 40, color: "196,202,255" }, duration: 2.4 },
         { time: 0.25, effect: "particles",  params: { x: Render.w / 2, y: Render.h * 0.4, count: 40, color: "186,224,244" }, duration: 2.4 },
         { time: 0.7, effect: "subtitle",   params: { text: "你看见了一切可能。" }, duration: 3.5 },
+        { time: 0.4, effect: "seal",       params: { glyph: "slice", text: "所有可能，都是同一层" }, duration: 4.2 },
         { time: 1.5, effect: "chime",      params: { freq: 784, vol: 0.2 }, duration: 2.8 },
-        { time: 3.5, effect: "subtitle",   params: { text: "按 5 进入第五章《回响》" }, duration: 3.0 },
+        { time: 3.5, effect: "subtitle",   params: { text: "还有一维，是时间……" }, duration: 2.8 },
+        { time: 3.8, effect: "signal",     params: { fn: () => AXIS.Advance.start("echo", 1.0) }, duration: 0.1 },
       ]);
     }
   },
@@ -1168,6 +1184,7 @@ const ModeEcho = {
         { time: 0.1, effect: "flash",      params: { intensity: 0.45 }, duration: 0.5 },
         { time: 0.2, effect: "cameraZoom", params: { keyframes: [{ t: 0, v: 1 }, { t: 0.5, v: 0.85 }, { t: 1, v: 1 }] }, duration: 2.4 },
         { time: 0.3, effect: "particles",  params: { x: s.sx, y: s.sy, count: 50 }, duration: 2.0 },
+        { time: 0.2, effect: "seal",       params: { glyph: "echo", text: "你与过去，本是一体" }, duration: 4.2 },
         { time: 0.6, effect: "subtitle",   params: { text: "你与过去的自己，在此和解。" }, duration: 4.0 },
         { time: 1.6, effect: "chime",      params: { freq: 587.33, vol: 0.2 }, duration: 2.8 },
       ]);
@@ -1494,6 +1511,76 @@ Director.effects.chime = () => ({
   update(dt) { this.t += dt; }, end() { this.t = this.duration; }, isDone() { return this.t >= this.duration; },
 });
 
+/* signal —— 不可见的时间点回调，用于通关后自动推进等编排 */
+Director.effects.signal = () => ({
+  t: 0, duration: 0.5,
+  start(p) { this.t = 0; if (p && typeof p.fn === "function") p.fn(); },
+  update(dt) { this.t += dt; }, end() { this.t = this.duration; }, isDone() { return this.t >= this.duration; },
+});
+
+/* seal —— 强结算反馈：几何印记 + 顿悟句逐字浮现 + 光晕扩散（每章通关的"顿悟时刻"） */
+Director.effects.seal = () => ({
+  t: 0, duration: 4.2, glyph: "plane", text: "",
+  start(p) {
+    this.t = 0;
+    this.glyph = (p && p.glyph) || "plane";
+    this.text = (p && p.text) || "";
+  },
+  update(dt) { this.t += dt; }, end() { this.t = this.duration; }, isDone() { return this.t >= this.duration; },
+  draw(ctx) {
+    const w = Render.w, h = Render.h, cx = w / 2, cy = h * 0.42;
+    const k = U.clamp(this.t / 0.7, 0, 1);            // 印记展开
+    const fade = this.t < 3.2 ? 1 : U.clamp((4.2 - this.t) / 1.0, 0, 1);
+    const breathe = Math.sin(U.now() * 2) * 0.5 + 0.5;
+    ctx.save();
+    ctx.globalAlpha = fade;
+    // 扩散光晕：一瞬的"顿悟之光"
+    const haloR = (40 + this.t * 60) * (1 + breathe * 0.1);
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, haloR);
+    g.addColorStop(0, `rgba(232,230,240,${(0.18 * (1 - this.t / 4.2)).toFixed(3)})`);
+    g.addColorStop(1, "rgba(207,214,255,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(cx, cy, haloR, 0, Math.PI * 2); ctx.fill();
+
+    // 章节几何印记
+    ctx.strokeStyle = `rgba(207,214,255,${(0.5 * k).toFixed(3)})`;
+    ctx.lineWidth = 1.4;
+    const R = 34 * k;
+    ctx.beginPath();
+    if (this.glyph === "plane") {              // 一：一条水平线（平面）
+      ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy);
+    } else if (this.glyph === "fissure") {     // 二：两条靠拢的线（折叠）
+      ctx.moveTo(cx - R, cy - 8); ctx.lineTo(cx + R, cy - 8);
+      ctx.moveTo(cx - R, cy + 8); ctx.lineTo(cx + R, cy + 8);
+    } else if (this.glyph === "depth") {       // 三：立方轮廓（深度）
+      ctx.rect(cx - R * 0.7, cy - R * 0.7, R * 1.4, R * 1.4);
+      ctx.moveTo(cx - R * 0.7, cy - R * 0.7); ctx.lineTo(cx - R * 0.3, cy - R);
+      ctx.lineTo(cx + R * 1.1, cy - R); ctx.lineTo(cx + R * 0.7, cy - R * 0.7);
+    } else if (this.glyph === "slice") {       // 四：三条平行线（切片）
+      for (let i = -1; i <= 1; i++) { ctx.moveTo(cx - R, cy + i * 12); ctx.lineTo(cx + R, cy + i * 12); }
+    } else {                                    // 五 / echo：同心圆（时间）
+      for (let i = 1; i <= 2; i++) { ctx.moveTo(cx + R * i * 0.5, cy); ctx.arc(cx, cy, R * i * 0.5, 0, Math.PI * 2); }
+    }
+    ctx.stroke();
+
+    // 顿悟句：逐字浮现（呼吸节奏与序章一致）
+    const chars = [...this.text];
+    const step = Math.min(24, (w - 40) / Math.max(1, chars.length));
+    const progress = (this.t - 0.3) / 0.18;
+    const reveal = Math.min(chars.length, Math.max(0, Math.floor(progress) + 1));
+    ctx.font = `${w < 520 ? 17 : 19}px 'Kaiti SC','STKaiti','Songti SC','STSong','SimSun',serif`;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgba(232,230,240,1)";
+    for (let i = 0; i < reveal; i++) {
+      let a = 1;
+      if (i === reveal - 1) a = U.clamp(progress - Math.floor(progress), 0, 1);
+      ctx.globalAlpha = fade * U.clamp(a, 0, 1);
+      ctx.fillText(chars[i], cx - (chars.length - 1) * step / 2 + i * step, cy + R + 30);
+    }
+    ctx.restore();
+  },
+});
+
 Director.Registry.register("flash", Director.effects.flash);
 Director.Registry.register("cameraShake", Director.effects.cameraShake);
 Director.Registry.register("slowMotion", Director.effects.slowMotion);
@@ -1504,6 +1591,34 @@ Director.Registry.register("particles", Director.effects.particles);
 Director.Registry.register("impactWave", Director.effects.impactWave);
 Director.Registry.register("rumble", Director.effects.rumble);
 Director.Registry.register("chime", Director.effects.chime);
+Director.Registry.register("signal", Director.effects.signal);
+Director.Registry.register("seal", Director.effects.seal);
+
+/* ---------------------------------------------------------------------
+ * Advance —— 通关后的自动推进（淡出→切章→淡入）；手动按键可随时跳过
+ * ------------------------------------------------------------------- */
+const Advance = {
+  pending: null,   // { id, at } 定时推进
+  switching: false, // 正在执行自动切章，避免被 switchTo 当成手动操作取消
+  start(id, atSeconds) {
+    this.pending = { id, at: U.now() + atSeconds };
+  },
+  cancel() { this.pending = null; },
+  update() {
+    if (!this.pending || !this.pending.id) return;
+    if (U.now() >= this.pending.at) {
+      const id = this.pending.id;
+      this.pending = null;
+      // 优雅转场：先没入黑暗，再于中点切章、亮起
+      this.switching = true;
+      AXIS.Director.play([
+        { time: 0,    effect: "fade", params: { from: 0, to: 1 }, duration: 0.5 },
+        { time: 0.5,  effect: "signal", params: { fn: () => { AXIS.DimensionManager.switchTo(id); Advance.switching = false; } }, duration: 0.1 },
+        { time: 0.55, effect: "fade", params: { from: 1, to: 0 }, duration: 0.8 },
+      ]);
+    }
+  },
+};
 
 /* ---------------------------------------------------------------------
  * Atmosphere —— 留白星空（非 3D 模式的统一底色：大音希声的冷白星尘）
@@ -1755,6 +1870,203 @@ const Intro = {
 };
 
 /* ---------------------------------------------------------------------
+ * Finale —— 终章《降维》：序章的镜像
+ * 序章：虚空 → 光团 → 几何环 → 逐字显现（世界被"展开"）
+ * 终章：立方体 → 平面 → 线 → 点 → 光团收束 → 隐入留白（世界被"折叠回去"）
+ * ------------------------------------------------------------------- */
+const Finale = {
+  active: false,
+  t: 0,
+  duration: 26,
+  stars: [],
+  glyphRotation: 0,
+  lines: [
+    { at: 6.5,  text: "你在场，世界就显现", freq: 392.00, vol: 0.30 },
+    { at: 10.0, text: "你离开，世界就隐没", freq: 523.25, vol: 0.28 },
+    { at: 13.5, text: "你不是它的神，你是它的一体", freq: 659.25, vol: 0.30 },
+    { at: 18.5, text: "—— 记得回来看它。", freq: 392.00, vol: 0.24 },
+  ],
+  _fired: {},
+  initStars() {
+    this.stars = [];
+    for (let i = 0; i < 120; i++) {
+      this.stars.push({
+        x: Math.random(), y: Math.random(),
+        r: 0.4 + Math.random() * 1.2,
+        a: 0.04 + Math.random() * 0.26,
+        sp: 0.12 + Math.random() * 0.5,
+        ph: Math.random() * Math.PI * 2,
+      });
+    }
+  },
+  start() {
+    this.active = true;
+    this.t = 0;
+    this.glyphRotation = 0;
+    this._fired = {};
+    this.initStars();
+    document.body.classList.add("finale");
+    // 起始：把当前世界的状态"收"进来——环境音沉入，画面由 Director 的淡入接管
+    AXIS.Director.play([
+      { time: 0, effect: "fade", params: { from: 0.7, to: 0 }, duration: 1.2 },
+      { time: 0, effect: "rumble", params: { freq: 30, vol: 0.34 }, duration: 3.0 },
+    ]);
+    AXIS.Audio && AXIS.Audio.fadeAmbient(4.0);
+  },
+  update(dt) {
+    if (!this.active) return;
+    this.t += dt;
+    this.glyphRotation += dt * 0.16;
+    // 每句台词配一记钟声 + 粒子绽放（只触发一次）
+    this.lines.forEach((l, i) => {
+      if (this.t >= l.at && !this._fired[i]) {
+        this._fired[i] = true;
+        AXIS.Audio && AXIS.Audio.chime(l.freq, 3.2, l.vol);
+        AXIS.Director.play([
+          { time: 0, effect: "particles", params: { x: Render.w / 2, y: Render.h * 0.4, count: 34 + i * 14, color: "207,214,255" }, duration: 2.2 },
+        ]);
+        if (i === 2) { // "你不是它的神，你是它的一体" —— 全章转折点
+          AXIS.Director.play([
+            { time: 0, effect: "impactWave", params: { x: Render.w / 2, y: Render.h * 0.42, maxRadius: 380 }, duration: 1.3 },
+            { time: 0, effect: "flash", params: { intensity: 0.28 }, duration: 0.5 },
+            { time: 0, effect: "rumble", params: { freq: 36, vol: 0.3 }, duration: 2.0 },
+          ]);
+        }
+      }
+    });
+    // 可跳过：按任意移动键/跳跃
+    if (this.t > 1.5 && (Input.x() !== 0 || Input.z() !== 0 || Input.jumpHeld())) this.end();
+    if (this.t >= this.duration) this.end();
+  },
+  end() {
+    if (!this.active) return;
+    this.active = false;
+    document.body.classList.remove("finale");
+    // 世界隐没：veil 常驻，直到玩家再次回到某一章
+    AXIS.Director.setVeil(0.85);
+  },
+  render(ctx) {
+    const w = Render.w, h = Render.h, t = this.t;
+    const cx = w / 2, cy = h / 2;
+    const breathe = Math.sin(t * 1.5) * 0.5 + 0.5;
+
+    // 背景：留白星空（终章全程，随坍缩逐渐收拢）
+    for (const s of this.stars) {
+      const px = (s.x + Math.sin(t * s.sp + s.ph) * 0.01) * w;
+      const py = (s.y + Math.cos(t * s.sp * 0.85 + s.ph) * 0.01) * h;
+      const tw = 0.5 + 0.5 * Math.sin(t * 0.6 + s.ph);
+      ctx.fillStyle = `rgba(207,214,255,${(s.a * (0.35 + 0.65 * tw)).toFixed(3)})`;
+      ctx.beginPath(); ctx.arc(px, py, s.r, 0, Math.PI * 2); ctx.fill();
+    }
+
+    if (t < 6.5) this._renderCollapse(ctx, cx, cy, t, breathe);
+    else this._renderCore(ctx, cx, cy, t, breathe, w, h);
+
+    this._renderLines(ctx, w, h, t);
+  },
+  // 第一幕：维度坍缩——立方体 → 平面 → 线 → 点
+  _renderCollapse(ctx, cx, cy, t, breathe) {
+    const S = 96;
+    const phase = U.clamp(t / 6, 0, 1);
+    const alpha = U.clamp(t / 1.2, 0, 1);
+    // 三段坍缩：3D(0-0.4) → 2D(0.4-0.7) → 线(0.7-0.9) → 点(0.9-1)
+    let dim; // 1=立方体, 0.5=压扁, 0=线/点
+    if (phase < 0.4) dim = 1;
+    else if (phase < 0.7) dim = 1 - (phase - 0.4) / 0.3 * 0.75;
+    else dim = 0.25 * (1 - (phase - 0.7) / 0.3);
+    const hh = Math.max(0.02, dim);
+    const spread = U.lerp(1, 0.15, U.clamp((phase - 0.55) / 0.45, 0, 1));
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = `rgba(207,214,255,${(0.42 * (1 - phase * 0.4)).toFixed(3)})`;
+    ctx.lineWidth = 1.2;
+    const a = 0.866;
+    const c = [
+      [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+      [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1],
+    ].map(([x, y, z]) => ({
+      x: cx + (x - z) * S * spread * a,
+      y: cy + (x + z) * S * spread * 0.5 - y * S * spread * hh,
+    }));
+    const edges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+    ctx.beginPath();
+    edges.forEach(([i, j]) => { ctx.moveTo(c[i].x, c[i].y); ctx.lineTo(c[j].x, c[j].y); });
+    ctx.stroke();
+
+    // 收束到中心的辉光：坍缩越深越亮
+    const coreR = 14 + phase * 46 + breathe * 6;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
+    g.addColorStop(0, `rgba(232,230,240,${(0.3 + phase * 0.4).toFixed(3)})`);
+    g.addColorStop(1, "rgba(207,214,255,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(cx, cy, coreR, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  },
+  // 第二幕起：核心光团 + 旋转收束的几何环（与序章镜像：序章展开，终章收束）
+  _renderCore(ctx, cx, cy, t, breathe, w, h) {
+    const since = t - 6.5;
+    const fade = U.clamp(since / 1.0, 0, 1);
+    const coreR = 30 + breathe * 10;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
+    g.addColorStop(0, `rgba(207,214,255,${(0.5 * fade).toFixed(3)})`);
+    g.addColorStop(0.4, `rgba(207,214,255,${(0.2 * fade).toFixed(3)})`);
+    g.addColorStop(1, "rgba(207,214,255,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(cx, cy, coreR, 0, Math.PI * 2); ctx.fill();
+
+    // 几何环：从大半径缓缓收束（序章是向外显现，这里向内归零）
+    const shrink = U.clamp(1 - (t - 6.5) / 17, 0.28, 1);
+    const ra = 0.16 * fade;
+    ctx.strokeStyle = `rgba(207,214,255,${ra.toFixed(3)})`;
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 3; i++) {
+      const rr = (96 + i * 50) * shrink + breathe * 4;
+      ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.stroke();
+    }
+    // 旋转细轴：与序章反向旋转，象征"折叠回去"
+    const ang = -this.glyphRotation * 2;
+    ctx.strokeStyle = `rgba(207,214,255,${(ra * 0.6).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.moveTo(cx - Math.cos(ang) * 260 * shrink, cy - Math.sin(ang) * 260 * shrink);
+    ctx.lineTo(cx + Math.cos(ang) * 260 * shrink, cy + Math.sin(ang) * 260 * shrink);
+    ctx.stroke();
+
+    // 核心光点（原点）：全章唯一恒亮的光
+    ctx.fillStyle = `rgba(232,230,240,${(0.85 * fade).toFixed(3)})`;
+    ctx.beginPath(); ctx.arc(cx, cy, 3 + breathe * 2, 0, Math.PI * 2); ctx.fill();
+  },
+  // 逐字浮现四句（复用序章的逐字节奏，但每句停得更久）
+  _renderLines(ctx, w, h, t) {
+    let current = null, idx = 0;
+    this.lines.forEach((l, i) => { if (t >= l.at) { current = l; idx = i; } });
+    // 第一幕时显示引导句
+    if (t < 2.2) current = { text: "世界，正在忘记自己的形状" };
+    if (!current) return;
+    const local = t - (current.at || 0);
+    const chars = [...current.text];
+    const per = 0.18;
+    const progress = local / per;
+    const reveal = Math.min(chars.length, Math.floor(progress) + 1);
+    const step = Math.min(26, (w - 40) / chars.length);
+    const totalW = (chars.length - 1) * step;
+    const y = h * 0.72;
+    const fadeOut = (idx === this.lines.length - 1 && t > 24.5) ? U.clamp(1 - (t - 24.5) / 1.5, 0, 1) : 1;
+    ctx.save();
+    ctx.font = `${w < 520 ? 18 : 22}px 'Kaiti SC', 'STKaiti', 'Songti SC', 'STSong', 'SimSun', serif`;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgb(232,230,240)";
+    for (let i = 0; i < reveal; i++) {
+      let a = 1;
+      if (i === reveal - 1) a = U.clamp(progress - Math.floor(progress), 0, 1);
+      ctx.globalAlpha = U.clamp(a * fadeOut, 0, 1);
+      ctx.fillText(chars[i], w / 2 - totalW / 2 + i * step, y);
+    }
+    ctx.restore();
+  },
+};
+
+/* ---------------------------------------------------------------------
  * Progress —— 六章进度 + 章六《降维》最终演出
  * ------------------------------------------------------------------- */
 const Progress = {
@@ -1769,45 +2081,24 @@ const Progress = {
     ];
   },
   allDone() { return this.chapters().every((c) => c.done); },
+  finalAt: 0,
   update() {
+    // 六章圆满是"事件"，不是持续状态：只安排一次终章（给第五章 seal 留 4 秒）
     if (!this.done6 && this.allDone()) {
       this.done6 = true;
+      this.finalAt = U.now() + 4.2;
+      AXIS.Director.play([
+        { time: 0, effect: "subtitle", params: { text: "六章，已圆。" }, duration: 3.6 },
+      ]);
+    }
+    if (this.done6 && this.finalAt && U.now() >= this.finalAt && !AXIS.Finale.active) {
+      this.finalAt = 0;
       this.playFinale();
     }
   },
   playFinale() {
-    const w = Render.w, h = Render.h;
-    const serif = "22px 'Kaiti SC','STKaiti','Songti SC','STSong','SimSun',serif";
-    const y = h * 0.42;
-    AXIS.Director.play([
-      // 开场：低频轰鸣（庄重底音，不遮挡画面）
-      { time: 0.0, effect: "rumble",    params: { freq: 28, vol: 0.4 }, duration: 2.8 },
-
-      // 第一句：在场（G4）
-      { time: 1.2, effect: "subtitle",  params: { text: "你在场，世界就显现", y, font: serif }, duration: 3.0 },
-      { time: 1.2, effect: "chime",     params: { freq: 392.00, vol: 0.3 }, duration: 3.0 },
-      { time: 1.4, effect: "particles", params: { x: w / 2, y: h * 0.3, count: 40, color: "207,214,255" }, duration: 2.4 },
-
-      // 第二句：隐没（C5）
-      { time: 4.6, effect: "subtitle",  params: { text: "你离开，世界就隐没", y, font: serif }, duration: 3.0 },
-      { time: 4.6, effect: "chime",     params: { freq: 523.25, vol: 0.28 }, duration: 3.0 },
-
-      // 第三句：一体（E5，转折——冲击波 + 大量粒子 + 微闪白）
-      { time: 8.0, effect: "subtitle",  params: { text: "你不是它的神，你是它的一体", y, font: serif }, duration: 3.6 },
-      { time: 8.0, effect: "chime",     params: { freq: 659.25, vol: 0.3 }, duration: 3.4 },
-      { time: 8.0, effect: "impactWave", params: { x: w / 2, y, maxRadius: 360 }, duration: 1.2 },
-      { time: 8.2, effect: "particles", params: { x: w / 2, y, count: 120, color: "232,230,240" }, duration: 3.0 },
-      { time: 8.2, effect: "flash",     params: { intensity: 0.3 }, duration: 0.5 },
-
-      // 终句：记得回来（回到 G4，与首句闭环；低频余韵 + 世界缓缓隐没）
-      { time: 12.0, effect: "subtitle", params: { text: "—— 记得回来看它。", y, font: serif }, duration: 5.2 },
-      { time: 12.0, effect: "chime",    params: { freq: 392.00, vol: 0.24 }, duration: 5.0 },
-      { time: 12.0, effect: "rumble",   params: { freq: 32, vol: 0.28 }, duration: 4.0 },
-      { time: 12.2, effect: "particles", params: { x: w / 2, y: h * 0.3, count: 60, color: "207,214,255" }, duration: 4.0 },
-      // veil 是持久状态：黑暗不会被 Director 回收，直到玩家再次回到某一章
-      { time: 15.4, effect: "chime",    params: { freq: 130.81, vol: 0.14 }, duration: 4.0,
-        onStart: () => { AXIS.Audio && AXIS.Audio.fadeAmbient(3.0); AXIS.Director.setVeil(0.85); } },
-    ]);
+    // 终章演出交给独立的 Finale 模块（序章的镜像：世界逐层折叠回原点）
+    AXIS.Finale.start();
   },
 };
 
@@ -1824,7 +2115,9 @@ const Loop = {
 
     Gamepad.update();
 
-    if (Intro.active) {
+    if (AXIS.Finale.active) {
+      Finale.update(dt);
+    } else if (Intro.active) {
       Intro.update(dt);
     } else if (!UI.modal()) {
       // 启动页 / 设置面板打开时，世界静止；演出与渲染仍继续
@@ -1832,6 +2125,7 @@ const Loop = {
       Progress.update();
     }
     Director.update(dt);
+    AXIS.Advance.update();
     AXIS.Debug.update(dt);
     this._render();
 
@@ -1844,12 +2138,12 @@ const Loop = {
     Render.shake.x = 0; Render.shake.y = 0;
     Director.active.forEach((f) => { if (f.offset) { const o = f.offset(); Render.shake.x += o.x; Render.shake.y += o.y; } });
 
-    if (Intro.active) {
+    if (Finale.active || Intro.active) {
       Render.glCv.style.display = "none";
       const ctx = Render.ctx;
       ctx.save();
       ctx.clearRect(0, 0, Render.w, Render.h);
-      Intro.render(ctx);
+      if (Finale.active) Finale.render(ctx); else Intro.render(ctx);
       ctx.restore();
     } else if (mode.id === "3d" && mode.ready) {
       Render.glCv.style.display = "block";
@@ -2652,7 +2946,7 @@ AXIS.Director = Director; AXIS.Audio = Audio; AXIS.Presence = Presence; AXIS.Loo
 AXIS.Debug = Debug; AXIS.Intro = Intro; AXIS.Progress = Progress; AXIS.Atmosphere = Atmosphere;
 AXIS.TouchControls = TouchControls;
 AXIS.Boot = Boot; AXIS.Settings = Settings; AXIS.Gamepad = Gamepad;
-AXIS.Store = Store; AXIS.UI = UI; AXIS.IsoCamera = IsoCamera;
+AXIS.Store = Store; AXIS.UI = UI; AXIS.IsoCamera = IsoCamera; AXIS.Finale = Finale; AXIS.Advance = Advance;
 
 DimensionManager.register("2d", Mode2D);
 DimensionManager.register("iso2.5d", ModeIso25D);

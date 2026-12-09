@@ -53,6 +53,8 @@ Example: `https://wang-sunyang.github.io/flatland/#mode=echo&skip`
 | Switch chapter | 1 – 5 | Top chapter bar | Select |
 | Settings | Esc / P | Settings button | Start |
 
+Each chapter ends with a short "insight" seal; a few seconds later the world fades and **advances automatically** to the next chapter (you can skip ahead any time with 1–5). Completing all six chapters triggers the *Finale* — a mirror of the opening: the coordinate universe folds itself back down to a single point of light, then fades into negative space.
+
 A debug panel (toggleable in Settings) exposes all director effects and chapter reset.
 
 ## Under the hood
