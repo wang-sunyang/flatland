@@ -203,6 +203,31 @@ const UI = {
   },
 };
 
+/* IsoCamera —— 等距投影相机。
+ * 桌面保持"全景"（投影中心固定在屏幕中央，玩家在地图上走动）；
+ * 触屏 / 窄屏则跟随玩家，让玩家始终落在屏幕上方一处锚点，
+ * 否则整张地图横向远超手机屏宽，目标门会被裁到屏幕外。
+ * 各模式只需把投影中心从固定值换成 Render.w/2 + dx、baseCY + dy。 */
+const IsoCamera = {
+  dx: 0, dy: 0, _snap: true,
+  get enabled() { return document.body.classList.contains("touch") || Render.w < 640; },
+  reset() { this.dx = 0; this.dy = 0; this._snap = true; },
+  // kX：sx 中 (x-z) 的系数；kY：sy 中 (x+z) 的系数；baseCY：该模式默认投影中心 y
+  update(dt, p, kX, kY, baseCY) {
+    let tDX = 0, tDY = 0;
+    if (this.enabled) {
+      const anchorX = Render.w / 2;
+      const anchorY = Render.h * 0.42;
+      tDX = -(p.x - p.z) * kX;
+      tDY = (anchorY - baseCY) - (p.x + p.z) * kY + p.y;
+    }
+    if (this._snap) { this.dx = tDX; this.dy = tDY; this._snap = false; return; }
+    const f = Math.min(1, dt * 6);
+    this.dx += (tDX - this.dx) * f;
+    this.dy += (tDY - this.dy) * f;
+  },
+};
+
 /* ---------------------------------------------------------------------
  * Input
  * ------------------------------------------------------------------- */
@@ -614,6 +639,7 @@ const DimensionManager = {
       this.modes[prev].exit();
     }
     this._currentId = id;
+    AXIS.IsoCamera && AXIS.IsoCamera.reset(); // 换章时相机吸附到新起点，不带着旧偏移飞入
     this.modes[id].enter();
     // 终章之后再次回到某一章：世界重新显现——"记得回来看它"
     if (AXIS.Director && AXIS.Director.veilTarget > 0) AXIS.Director.setVeil(0);
@@ -767,6 +793,7 @@ const ModeIso25D = {
   update(dt) {
     const p = World.player;
     stepPlayerPhysics(dt, Input.x(), Input.z(), Input.jumpHeld(), 0);
+    IsoCamera.update(dt, p, Math.cos(U.DEG30), Math.sin(U.DEG30), Render.h / 2 - 30);
     this._updateChapter2(dt);
   },
   _updateChapter2(dt) {
@@ -813,7 +840,7 @@ const ModeIso25D = {
   render(ctx) {
     const p = World.player;
     const c2 = World.c2;
-    const cx = Render.w / 2, cy = Render.h / 2 - 30;
+    const cx = Render.w / 2 + IsoCamera.dx, cy = Render.h / 2 - 30 + IsoCamera.dy;
 
     const items = [];
     c2.pillars.forEach((col) => items.push({ type: "pillar", col, depth: col.x + col.z }));
@@ -831,7 +858,7 @@ const ModeIso25D = {
     drawHUD25D(ctx);
   },
   worldToScreen(x, y, z) {
-    const cx = Render.w / 2, cy = Render.h / 2 - 30;
+    const cx = Render.w / 2 + IsoCamera.dx, cy = Render.h / 2 - 30 + IsoCamera.dy;
     return { sx: cx + (x - z) * Math.cos(U.DEG30), sy: cy + (x + z) * Math.sin(U.DEG30) - y };
   },
 };
@@ -1045,6 +1072,7 @@ const ModeSlice4D = {
   update(dt) {
     const p = World.player;
     stepPlayerPhysics(dt, Input.x(), Input.z(), Input.jumpHeld(), 0);
+    IsoCamera.update(dt, p, 0.72, 0.36, Render.h * 0.56);
     this._updateChapter4(dt);
   },
   _updateChapter4(dt) {
@@ -1070,8 +1098,8 @@ const ModeSlice4D = {
   project(x, y, z) {
     const k = 0.72;
     return {
-      sx: Render.w / 2 + (x - z) * k,
-      sy: Render.h * 0.56 + (x + z) * k * 0.5 - y,
+      sx: Render.w / 2 + IsoCamera.dx + (x - z) * k,
+      sy: Render.h * 0.56 + IsoCamera.dy + (x + z) * k * 0.5 - y,
       depth: x + z,
     };
   },
@@ -1094,6 +1122,7 @@ const ModeEcho = {
   update(dt) {
     const p = World.player;
     stepPlayerPhysics(dt, Input.x(), Input.z(), Input.jumpHeld(), 0);
+    IsoCamera.update(dt, p, Math.cos(U.DEG30), Math.sin(U.DEG30), Render.h / 2 - 20);
     this._updateChapter5(dt);
   },
   _updateChapter5(dt) {
@@ -1146,7 +1175,7 @@ const ModeEcho = {
   },
   render(ctx) { drawEcho(ctx, this.ghost); },
   worldToScreen(x, y, z) {
-    const cx = Render.w / 2, cy = Render.h / 2 - 20;
+    const cx = Render.w / 2 + IsoCamera.dx, cy = Render.h / 2 - 20 + IsoCamera.dy;
     return { sx: cx + (x - z) * Math.cos(U.DEG30), sy: cy + (x + z) * Math.sin(U.DEG30) - y };
   },
 };
@@ -1877,6 +1906,7 @@ const Render = {
     this.cv.width = this.w; this.cv.height = this.h;
     this.glCv.width = this.w; this.glCv.height = this.h;
     this.overlayCv.width = this.w; this.overlayCv.height = this.h;
+    if (window.AXIS && AXIS.IsoCamera) AXIS.IsoCamera.reset();
     if (Mode3D.renderer) {
       Mode3D.renderer.setSize(this.w, this.h);
       if (Mode3D.camera) { Mode3D.camera.aspect = this.w / this.h; Mode3D.camera.updateProjectionMatrix(); }
@@ -2388,7 +2418,7 @@ function drawSliceHUD(ctx) {
 /* ---- 时间维《回响》绘制 ---- */
 function drawEcho(ctx, ghost) {
   const c5 = World.c5;
-  const cx = Render.w / 2, cy = Render.h / 2 - 20;
+  const cx = Render.w / 2 + IsoCamera.dx, cy = Render.h / 2 - 20 + IsoCamera.dy;
   const now = U.now();
 
   drawIsoGround(ctx, cx, cy);
@@ -2622,7 +2652,7 @@ AXIS.Director = Director; AXIS.Audio = Audio; AXIS.Presence = Presence; AXIS.Loo
 AXIS.Debug = Debug; AXIS.Intro = Intro; AXIS.Progress = Progress; AXIS.Atmosphere = Atmosphere;
 AXIS.TouchControls = TouchControls;
 AXIS.Boot = Boot; AXIS.Settings = Settings; AXIS.Gamepad = Gamepad;
-AXIS.Store = Store; AXIS.UI = UI;
+AXIS.Store = Store; AXIS.UI = UI; AXIS.IsoCamera = IsoCamera;
 
 DimensionManager.register("2d", Mode2D);
 DimensionManager.register("iso2.5d", ModeIso25D);
